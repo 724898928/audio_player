@@ -1,9 +1,11 @@
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:io';
 import 'package:audio_player/src/lee/common/Utils.dart';
 import 'package:audio_player/src/lee/model/Song.dart';
 import 'package:audio_player/src/lee/model/SongList.dart';
 import 'package:flutter/painting.dart';
+import 'package:path/path.dart' as p;
 
 import 'PlayUtils.dart';
 
@@ -86,11 +88,6 @@ class PlayStatus {
   Future<dynamic> updateCurrentInfo(int index) async {
     if (index < 0 || index >= songList.proPlaySongList.length) return;
     final song = songList.proPlaySongList[index];
-    if (_songInfoIndex == index && identical(current_song, song)) return;
-    _songInfoIndex = index;
-    this.currentIndex = index;
-    current_song = song;
-    final token = ++_lyricLoadToken;
     final lyr = song.lyrics;
     String? lrcUrl;
     if (lyr != null &&
@@ -99,13 +96,70 @@ class PlayStatus {
         lyr.first.toString().isNotEmpty) {
       lrcUrl = lyr.first.toString();
     }
+    if (_songInfoIndex == index &&
+        identical(current_song, song) &&
+        currentlrcUrl == lrcUrl) {
+      return;
+    }
+    _songInfoIndex = index;
+    this.currentIndex = index;
+    current_song = song;
+    final token = ++_lyricLoadToken;
     if (lrcUrl != null) {
       this.currentlrcUrl = lrcUrl;
       this.lyrics = null;
       _loadLyrics(lrcUrl, token);
+    } else if (song.url != null &&
+        song.url!.isNotEmpty &&
+        !song.url!.toLowerCase().startsWith('http://') &&
+        !song.url!.toLowerCase().startsWith('https://')) {
+      this.currentlrcUrl = null;
+      this.lyrics = null;
+      _loadLocalLyricsForSong(song, token);
     } else {
       this.currentlrcUrl = null;
       this.lyrics = null;
+    }
+  }
+
+  String _normalizeLocalLyricName(String name) {
+    return name
+        .trim()
+        .toLowerCase()
+        .replaceFirst(RegExp(r'^\d{1,3}\s*[-._、．]\s*'), '');
+  }
+
+  Future<void> _loadLocalLyricsForSong(ProSong song, int token) async {
+    try {
+      final url = song.url ?? '';
+      if (url.isEmpty) return;
+      final audioPath = url.toLowerCase().startsWith('file://')
+          ? Uri.parse(url).toFilePath()
+          : url;
+      final dir = Directory(p.dirname(audioPath));
+      if (!await dir.exists()) return;
+      final audioBase =
+          _normalizeLocalLyricName(p.basenameWithoutExtension(audioPath));
+      final title = song.title == null
+          ? ''
+          : _normalizeLocalLyricName(song.title!);
+      String? found;
+      await for (final entity
+          in dir.list(recursive: false, followLinks: false)) {
+        if (entity is! File) continue;
+        if (p.extension(entity.path).toLowerCase() != '.lrc') continue;
+        final lrcBase =
+            _normalizeLocalLyricName(p.basenameWithoutExtension(entity.path));
+        if (lrcBase == audioBase || (title.isNotEmpty && lrcBase == title)) {
+          found = entity.path;
+          break;
+        }
+      }
+      if (token != _lyricLoadToken || found == null) return;
+      this.currentlrcUrl = found;
+      await _loadLyrics(found, token);
+    } catch (e) {
+      print("load local lyrics error: ${song.url} -> $e");
     }
   }
 

@@ -123,6 +123,17 @@ class DatabaseHelper {
     );
   }
 
+  Future<int> updateSongByUrl(ProSong song) async {
+    final db = await database;
+    final values = song.toSqlMap()..remove(id);
+    return await db.update(
+      tableName,
+      values,
+      where: '$url = ?',
+      whereArgs: [song.url],
+    );
+  }
+
   Future<int> upsertSong(ProSong song) async {
     final db = await database;
     if (song.id == null) {

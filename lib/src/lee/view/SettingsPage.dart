@@ -223,6 +223,85 @@ class _SettingsWidgetState extends State<SettingsWidget> {
     );
   }
 
+  static const Set<String> _lyricExtensions = {'lrc'};
+
+  String _normalizeLyricName(String name) {
+    return name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  String _stripTrackNumber(String name) {
+    return name.replaceFirst(RegExp(r'^\d{1,3}\s*[-._、．]\s*'), '');
+  }
+
+  void _addLyricToIndex(Map<String, List<File>> index, File lrc) {
+    final exact = _normalizeLyricName(p.basenameWithoutExtension(lrc.path));
+    if (exact.isEmpty) return;
+    index.putIfAbsent(exact, () => []).add(lrc);
+    final stripped = _stripTrackNumber(exact);
+    if (stripped.isNotEmpty && stripped != exact) {
+      index.putIfAbsent(stripped, () => []).add(lrc);
+    }
+    final ext = p.extension(exact).toLowerCase().replaceFirst('.', '');
+    if (_audioExtensions.contains(ext)) {
+      final withoutAudioExt = p.basenameWithoutExtension(exact);
+      if (withoutAudioExt.isNotEmpty) {
+        index.putIfAbsent(withoutAudioExt, () => []).add(lrc);
+      }
+    }
+  }
+
+  File? _findLyricFile(File audio, Map<String, List<File>> index,
+      {String? title}) {
+    final audioBase =
+        _normalizeLyricName(p.basenameWithoutExtension(audio.path));
+    final keys = <String>[];
+    void addKey(String? key) {
+      if (key == null) return;
+      final normalized = _normalizeLyricName(key);
+      if (normalized.isEmpty || keys.contains(normalized)) return;
+      keys.add(normalized);
+    }
+
+    addKey(audioBase);
+    addKey(_stripTrackNumber(audioBase));
+    if (title != null && title.trim().isNotEmpty) {
+      addKey(title);
+      addKey(_stripTrackNumber(_normalizeLyricName(title)));
+    }
+    final audioDir = p.dirname(audio.path).toLowerCase();
+    for (final key in keys) {
+      final candidates = index[key];
+      if (candidates == null || candidates.isEmpty) continue;
+      for (final candidate in candidates) {
+        if (p.dirname(candidate.path).toLowerCase() == audioDir) {
+          return candidate;
+        }
+      }
+      if (candidates.length == 1) return candidates.first;
+    }
+    return null;
+  }
+
+  Future<File?> _findLyricNearAudio(File audio, {String? title}) async {
+    try {
+      final dir = Directory(p.dirname(audio.path));
+      if (!await dir.exists()) return null;
+      final index = <String, List<File>>{};
+      await for (final entity
+          in dir.list(recursive: false, followLinks: false)) {
+        if (entity is! File) continue;
+        final ext = p.extension(entity.path).toLowerCase().replaceFirst('.', '');
+        if (_lyricExtensions.contains(ext)) {
+          _addLyricToIndex(index, entity);
+        }
+      }
+      return _findLyricFile(audio, index, title: title);
+    } catch (e) {
+      print("find lyric error: ${audio.path} -> $e");
+      return null;
+    }
+  }
+
   Future<void> _scanFolderSongs() async {
     String? path;
     try {
@@ -235,6 +314,7 @@ class _SettingsWidgetState extends State<SettingsWidget> {
     if (path == null || path.isEmpty) return;
     final dir = Directory(path);
     final files = <File>[];
+    final lyricIndex = <String, List<File>>{};
     try {
       if (!await dir.exists()) {
         _showMessage("文件夹不存在: $path");
@@ -245,6 +325,8 @@ class _SettingsWidgetState extends State<SettingsWidget> {
         final ext = p.extension(entity.path).toLowerCase().replaceFirst('.', '');
         if (_audioExtensions.contains(ext)) {
           files.add(entity);
+        } else if (_lyricExtensions.contains(ext)) {
+          _addLyricToIndex(lyricIndex, entity);
         }
       }
     } catch (e) {
@@ -259,28 +341,46 @@ class _SettingsWidgetState extends State<SettingsWidget> {
       return;
     }
     final before = songs.proPlaySongList.length;
+    var matchedLyrics = 0;
     for (final file in files) {
+      ProSong song;
       try {
         final fileMetadataRaw =
             await PlayUtils.songMetadata(filePath: file.path);
         if (fileMetadataRaw.isNotEmpty) {
           final metaJson = jsonDecode(fileMetadataRaw.trim());
           if (metaJson is Map<String, dynamic>) {
-            songs.add(ProSong.fromJson(metaJson, path: file.path));
-            continue;
+            song = ProSong.fromJson(metaJson, path: file.path);
+          } else {
+            song = _buildLocalSong(file.path);
           }
+        } else {
+          song = _buildLocalSong(file.path);
         }
-        songs.add(_buildLocalSong(file.path));
       } catch (e) {
         print("parse metadata failed: ${file.path} -> $e");
-        songs.add(_buildLocalSong(file.path));
+        song = _buildLocalSong(file.path);
       }
+      final lyric = _findLyricFile(file, lyricIndex, title: song.title);
+      if (lyric != null) {
+        song.setLyrics([lyric.path]);
+        matchedLyrics++;
+      }
+      final existingIdx =
+          songs.proPlaySongList.indexWhere((e) => e.url == file.path);
+      if (existingIdx >= 0) {
+        if (lyric != null) {
+          await songs.updateLyricsForUrl(file.path, [lyric.path]);
+        }
+        continue;
+      }
+      songs.add(song);
     }
     final added = songs.proPlaySongList.length - before;
     currentWidget = await getlocalSongs(songs.proPlaySongList);
     if (mounted) {
       setState(() {});
-      _showMessage("已从文件夹添加 $added 首歌曲");
+      _showMessage("已从文件夹添加 $added 首歌曲，匹配 $matchedLyrics 首歌词");
     }
   }
 
@@ -297,17 +397,33 @@ class _SettingsWidgetState extends State<SettingsWidget> {
       print("_scanLocalSongs result != null result :$result");
       // songs.proPlaySongList.clear();
       List<String> songList = [];
-      for (var path in result.files) {
-        var fileMetadataRaw =
-            await PlayUtils.songMetadata(filePath: path.path!);
-        if (fileMetadataRaw.isNotEmpty) {
-          var fileMetadata = fileMetadataRaw.trim();
-          print("fileMetadata :$fileMetadata");
-          var metaJson = jsonDecode(fileMetadata);
-          songs.add(ProSong.fromJson(metaJson as Map<String, dynamic>, path: path.path));
-          print("metaJson :$metaJson");
+      for (var file in result.files) {
+        final filePath = file.path;
+        if (filePath == null || filePath.isEmpty) continue;
+        ProSong? song;
+        try {
+          var fileMetadataRaw =
+              await PlayUtils.songMetadata(filePath: filePath);
+          if (fileMetadataRaw.isNotEmpty) {
+            var fileMetadata = fileMetadataRaw.trim();
+            print("fileMetadata :$fileMetadata");
+            var metaJson = jsonDecode(fileMetadata);
+            if (metaJson is Map<String, dynamic>) {
+              song = ProSong.fromJson(metaJson, path: filePath);
+              print("metaJson :$metaJson");
+            }
+          }
+        } catch (e) {
+          print("parse metadata failed: $filePath -> $e");
         }
-        songList.add(path.path!);
+        song ??= _buildLocalSong(filePath);
+        final lyric =
+            await _findLyricNearAudio(File(filePath), title: song.title);
+        if (lyric != null) {
+          song.setLyrics([lyric.path]);
+        }
+        songs.add(song);
+        songList.add(filePath);
       }
       print("songs :$songList");
       // currentWidget = await getlocalSongs(localSongs);

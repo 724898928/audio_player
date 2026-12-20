@@ -26,55 +26,79 @@ class LyricParser {
     return input.replaceAll(regExp, '');
   }
 
-  static final RegExp _lrcRegex = RegExp(
-    r'^\[(\d+):(\d+)(?:\.(\d+))?\](.*?)(?:\/(.*))?$',
-    //  r'^\[(\d{2}):(\d{2})\.(\d{2})\](.*)$',
+  static final RegExp _timeTagRegex = RegExp(
+    r'\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]',
     caseSensitive: false,
-    multiLine: true,
   );
 
+  static final RegExp _offsetRegex = RegExp(
+    r'^\[offset:([+-]?\d+)\]$',
+    caseSensitive: false,
+  );
+
+  static int _fractionToMilliseconds(String? fraction) {
+    if (fraction == null || fraction.isEmpty) return 0;
+    final value = int.tryParse(fraction) ?? 0;
+    if (fraction.length == 1) return value * 100;
+    if (fraction.length == 2) return value * 10;
+    return int.parse(fraction.substring(0, 3));
+  }
+
   static LinkedHashMap<int, List<Lyric>> parse(String lrcContent) {
-    //lrcContent = filterSpecialChars(lrcContent);
-    print('parse lrcContent = $lrcContent');
     final LinkedHashMap<int, List<Lyric>> linkedHashMap = LinkedHashMap();
-    if (null == lrcContent || lrcContent.isEmpty) {
+    if (lrcContent.isEmpty) {
       return linkedHashMap;
     }
-    final lines = lrcContent.split('\n');
-    for (var line in lines) {
-      late Duration? cDuration = null;
-      late Lyric lyric;
-      line = line.trim();
-      if (line.isEmpty) continue;
-      final match = _lrcRegex.firstMatch(line);
-      if (match != null) {
-        final minutes = int.parse(match.group(1) ?? '0');
-        final seconds = int.parse(match.group(2) ?? '0');
-        final milliseconds = int.parse(match.group(3) ?? '0');
-        final time =
-            (minutes * 60 + seconds) * 1000 + milliseconds * 10; // 转换为毫秒
-        cDuration = Duration(milliseconds: time);
-        print('LyricParser1 cDuration:${cDuration.toString()}  line = $line');
-        final text = match.group(4)?.trim() ?? '';
-        lyric = Lyric(
-          //  time: totalDuration.inSeconds,
-          text: text,
-          translation: match.group(5)?.trim(),
-        );
-      } else {
-        print('LyricParser2 parse = $line');
-        // 处理元数据（如 [ti:...]）
-        // totalDuration = parseMetadata(line);
-        // lyric =  Lyric(text: line.split("]").last?.trim()??'');
-      }
-      if (null != cDuration)
-        linkedHashMap
-            .putIfAbsent((cDuration.inMilliseconds / 500).toInt(), () => [])
-            .add(lyric);
+    var content = lrcContent;
+    if (content.startsWith('\uFEFF')) {
+      content = content.substring(1);
     }
-    print("lyrics  :$linkedHashMap");
-
-    return linkedHashMap;
+    content = content.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    var offsetMs = 0;
+    final lines = content.split('\n');
+    for (var rawLine in lines) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      final offsetMatch = _offsetRegex.firstMatch(line);
+      if (offsetMatch != null) {
+        offsetMs = int.tryParse(offsetMatch.group(1) ?? '0') ?? 0;
+        continue;
+      }
+      final matches = _timeTagRegex.allMatches(line).toList();
+      if (matches.isEmpty) continue;
+      var text = line.substring(matches.last.end).trim();
+      String? translation;
+      final slashIndex = text.indexOf('/');
+      if (slashIndex >= 0) {
+        translation = text.substring(slashIndex + 1).trim();
+        text = text.substring(0, slashIndex).trim();
+      }
+      final lyric = Lyric(
+        text: text,
+        translation: translation == null || translation.isEmpty
+            ? null
+            : translation,
+      );
+      for (final match in matches) {
+        final minutes = int.tryParse(match.group(1) ?? '0') ?? 0;
+        final seconds = int.tryParse(match.group(2) ?? '0') ?? 0;
+        var time = (minutes * 60 + seconds) * 1000 +
+            _fractionToMilliseconds(match.group(3)) +
+            offsetMs;
+        if (time < 0) time = 0;
+        final bucket = time ~/ 500;
+        final list = linkedHashMap.putIfAbsent(bucket, () => []);
+        if (list.isEmpty || list.last.text != lyric.text) {
+          list.add(lyric);
+        }
+      }
+    }
+    final sorted = LinkedHashMap<int, List<Lyric>>();
+    final keys = linkedHashMap.keys.toList()..sort();
+    for (final key in keys) {
+      sorted[key] = linkedHashMap[key]!;
+    }
+    return sorted;
   }
 
   static void parseMetadata(String line) {
@@ -104,7 +128,7 @@ class ProSong implements BaseSong {
   final String? artist;
   final String? album;
   final List<dynamic>? imgItems;
-  final List<dynamic>? lyrics;
+  List<dynamic>? lyrics;
   late String? url;
   final String? year;
   final String? track;
@@ -124,6 +148,21 @@ class ProSong implements BaseSong {
       required this.url,
       this.isFavorite = false});
 
+  static List<dynamic>? _parseList(dynamic value) {
+    if (value == null) return null;
+    if (value is List) return List<dynamic>.from(value);
+    final raw = value.toString().trim();
+    if (raw.isEmpty || raw == 'null') return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) return decoded;
+      if (decoded == null) return null;
+      return [decoded];
+    } catch (_) {
+      return [raw];
+    }
+  }
+
   factory ProSong.fromJson(Map<String, dynamic> json, {String? path}) {
     print("ProSong.fromJson json: ${json.toString()}");
     return ProSong(
@@ -131,12 +170,11 @@ class ProSong implements BaseSong {
       title: json['title']?.toString(),
       artist: json['artist'] ?? 'Unknown',
       album: json['album'] ?? 'Unknown',
-      imgItems: null != json['imgItems'] ? jsonDecode(json['imgItems']) : null,
+      imgItems: _parseList(json['imgItems']),
       year: json['year']?.toString(),
       track: json['track']?.toString(),
       genre: json['genre']?.toString(),
-      lyrics:
-          null != json['lyrics'] ? jsonDecode(json['lyrics'].toString()) : null,
+      lyrics: _parseList(json['lyrics']),
       url: json['url'] ?? path,
       isFavorite: json['isFavorite'] == 1 ? true : false,
     );
@@ -144,6 +182,10 @@ class ProSong implements BaseSong {
 
   void setUrl(String url) {
     this.url = url;
+  }
+
+  void setLyrics(List<dynamic>? lyrics) {
+    this.lyrics = lyrics;
   }
 
   Map<String, dynamic> toMap() {

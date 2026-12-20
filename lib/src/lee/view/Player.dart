@@ -13,6 +13,7 @@ import '../common/PlayStatus.dart';
 import '../component/DDownButton.dart';
 import '../model/Song.dart';
 import 'LyrWidget.dart';
+import 'PlayListPage.dart';
 import '../common/PlayUtils.dart';
 
 class Player extends StatefulWidget {
@@ -301,12 +302,17 @@ class _PlayerState extends State<Player>
                           iconSize: 30,
                           onPressed: () async {
                             // 打开播放列表
-                            await Utils.showListDialog(
-                                context, Songlist.getInstance().proPlaySongList,
-                                (i) async {
-                              await playStatus.clearLyrics();
-                              await PlayUtils.toPlay(idx: i);
-                            });
+                            await Navigator.of(context).push(
+                              MaterialPageRoute(
+                                fullscreenDialog: true,
+                                builder: (_) => PlayListPage(
+                                  onPlay: (i) async {
+                                    await playStatus.clearLyrics();
+                                    await PlayUtils.toPlay(idx: i);
+                                  },
+                                ),
+                              ),
+                            );
                           },
                         ),
                         IconButton(

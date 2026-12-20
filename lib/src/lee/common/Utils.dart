@@ -5,6 +5,7 @@ import 'package:audio_player/src/lee/common/DatabaseHelper.dart';
 import 'package:audio_player/src/lee/common/PlayUtils.dart';
 import 'package:audio_player/src/lee/model/Song.dart';
 import 'package:audio_player/src/lee/model/SongList.dart';
+import 'package:chinese_codec/chinese_codec.dart' as chinese;
 import 'package:dio/io.dart';
 import 'package:flutter/material.dart';
 import 'package:dio/dio.dart';
@@ -39,8 +40,58 @@ class Utils {
     }
   }
 
+  static String _decodeTextBytes(List<int> bytes) {
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xEF &&
+        bytes[1] == 0xBB &&
+        bytes[2] == 0xBF) {
+      return utf8.decode(bytes.sublist(3), allowMalformed: true);
+    }
+    if (bytes.length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
+      return _decodeUtf16(bytes.sublist(2), true);
+    }
+    if (bytes.length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
+      return _decodeUtf16(bytes.sublist(2), false);
+    }
+    try {
+      return utf8.decode(bytes);
+    } on FormatException {
+      try {
+        return const chinese.GbkCodec(allowInvalid: true).decode(bytes);
+      } catch (_) {
+        return utf8.decode(bytes, allowMalformed: true);
+      }
+    }
+  }
+
+  static String _decodeUtf16(List<int> bytes, bool littleEndian) {
+    final units = <int>[];
+    for (var i = 0; i + 1 < bytes.length; i += 2) {
+      units.add(littleEndian
+          ? bytes[i] | (bytes[i + 1] << 8)
+          : (bytes[i] << 8) | bytes[i + 1]);
+    }
+    return String.fromCharCodes(units);
+  }
+
   /// 获取原始响应文本（ResponseType.plain，不校验状态码）。
+  /// 同时支持读取本地文本文件（如本地歌曲的 .lrc 歌词）。
   static Future<String?> getRaw(String url, {Map<String, String>? headers}) async {
+    final lower = url.toLowerCase();
+    if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
+      try {
+        final filePath = lower.startsWith('file://')
+            ? Uri.parse(url).toFilePath()
+            : url;
+        final file = File(filePath);
+        if (await file.exists()) {
+          return _decodeTextBytes(await file.readAsBytes());
+        }
+      } catch (e) {
+        print("getRaw local file error: $url -> $e");
+        return null;
+      }
+    }
     try {
       final response = await dio.get<String>(
         url,

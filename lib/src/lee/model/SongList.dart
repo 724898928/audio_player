@@ -37,14 +37,25 @@ class Songlist extends ChangeNotifier {
     if (idx >= 0) {
       // 已存在：若这次拿到了真实地址，则原地更新（旧条目 URL 可能为空）
       final existing = proPlaySongList[idx];
+      var changed = false;
       if (url.isNotEmpty && existing.url != url) {
         existing.setUrl(url);
         PlayUtils.updateSong(idx: idx, url: url);
         Future.delayed(Duration.zero, () async {
           await _dbHelper.upsertSong(existing);
         });
-        notifyListeners();
+        changed = true;
       }
+      if ((existing.lyrics == null || existing.lyrics!.isEmpty) &&
+          item.lyrics != null &&
+          item.lyrics!.isNotEmpty) {
+        existing.setLyrics(item.lyrics);
+        Future.delayed(Duration.zero, () async {
+          await _dbHelper.updateSongByUrl(existing);
+        });
+        changed = true;
+      }
+      if (changed) notifyListeners();
       return idx;
     }
     if (url.isEmpty) {
@@ -68,6 +79,22 @@ class Songlist extends ChangeNotifier {
       print("proPlaySongList :$proPlaySongList");
       notifyListeners();
     }
+  }
+
+  Future<void> updateLyricsForUrl(String url, List<dynamic>? lyrics) async {
+    if (lyrics == null || lyrics.isEmpty) return;
+    final idx = proPlaySongList.indexWhere((e) => e.url == url);
+    if (idx < 0) return;
+    final song = proPlaySongList[idx];
+    final oldLyrics = song.lyrics;
+    if (oldLyrics != null &&
+        oldLyrics.isNotEmpty &&
+        oldLyrics.first.toString() == lyrics.first.toString()) {
+      return;
+    }
+    song.setLyrics(lyrics);
+    await _dbHelper.updateSongByUrl(song);
+    notifyListeners();
   }
 
   Future<void> remove(ProSong item) async{

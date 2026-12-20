@@ -157,42 +157,51 @@ class _PlayerState extends State<Player>
             Column(
               // mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                // 顶部音乐信息
-                Expanded(
-                  flex: 3,
-                  child: Container(
-                    padding: const EdgeInsets.all(6.0),
-                    child: Column(
-                      children: [
-                        CircleAvatar(
-                          radius: 75,
-                          backgroundImage: imgWidgets ??
-                              AssetImage(
-                                  'assets/album_cover.jpg'), // 替换为你的专辑封面图片路径
+                // 顶部音乐信息（封面、歌名、歌手同一行）
+                Container(
+                  height: 76,
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 30,
+                        backgroundImage: imgWidgets ??
+                            AssetImage('assets/album_cover.jpg'),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${current_song?.title ?? ""}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${current_song?.artist ?? ""}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 14,
+                                color: Colors.white70,
+                              ),
+                            ),
+                          ],
                         ),
-                        SizedBox(height: 10),
-                        Text(
-                          '${current_song?.title ?? ""}',
-                          style: TextStyle(
-                              fontSize: 24,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.white),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        SizedBox(height: 8),
-                        Text(
-                          '${current_song?.artist ?? ""}',
-                          style: TextStyle(
-                              fontSize: 16,
-                              color: Colors.white,
-                              overflow: TextOverflow.ellipsis),
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
                 Expanded(
-                  flex: 4,
+                  flex: 5,
                   child: Container(
                     child: LyrWidget(key: _lyrKey),
                   ),

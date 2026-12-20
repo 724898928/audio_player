@@ -1,4 +1,3 @@
-import 'package:audio_player/src/lee/common/DatabaseHelper.dart';
 import 'package:audio_player/src/lee/common/PlayStatus.dart';
 import 'package:audio_player/src/lee/model/Song.dart';
 import 'package:audio_player/src/lee/model/SongList.dart';
@@ -39,8 +38,7 @@ class _PlayListPageState extends State<PlayListPage> {
     final songs = songlist.proPlaySongList;
     if (idx < 0 || idx >= songs.length) return;
     final ProSong song = songs[idx];
-    song.isFavorite = !(song.isFavorite ?? false);
-    await DatabaseHelper.instance.upsertSong(song);
+    await songlist.toggleFavorite(song);
     if (mounted) setState(() {});
   }
 

@@ -56,15 +56,13 @@ class _SettingsWidgetState extends State<SettingsWidget> {
     currentWidget = features.first['view'];
     event = (index) async {
       print("index: $index");
-      currentWidget = features[index]['view'];
       switch (index) {
         case 0:
+          currentWidget = features[0]['view'];
           await shareYourMoney();
           break;
         case 1:
-          if (currentWidget is SongsListView) {
-            (currentWidget as SongsListView).updateView();
-          }
+          currentWidget = features[1]['view'];
           break;
         case 2:
           await _scanLocalSongs();
@@ -73,9 +71,11 @@ class _SettingsWidgetState extends State<SettingsWidget> {
           await _scanFolderSongs();
           break;
         case 4:
+        case 5:
+          currentWidget = features[index]['view'];
           break;
       }
-      setState(() {});
+      if (mounted) setState(() {});
     };
     super.initState();
   }
@@ -208,11 +208,56 @@ class _SettingsWidgetState extends State<SettingsWidget> {
     ));
   }
 
+  static String? _cleanMetaText(dynamic value) {
+    if (value == null) return null;
+    final text = value.toString().replaceAll('\u0000', '').trim();
+    if (text.isEmpty) return null;
+    final lower = text.toLowerCase();
+    if (lower == 'null' || lower == 'unknown') return null;
+    return text;
+  }
+
+  ({String title, String artist}) _parseFileNameInfo(String filePath) {
+    final base = p.basenameWithoutExtension(filePath).trim();
+    if (base.isEmpty) return (title: 'Unknown', artist: 'Unknown');
+    var name = base
+        .replaceFirst(RegExp(r'^\d{1,3}(?!\d)(?:\s*[-._、．－＿。]\s*|\s+)'), '')
+        .trim();
+    if (name.isEmpty) name = base;
+    final patterns = [
+      RegExp(r'^(.+?)\s+[-–—]\s+(.+)$'),
+      RegExp(r'^(.+?)\s*－\s*(.+)$'),
+    ];
+    for (final pattern in patterns) {
+      final match = pattern.firstMatch(name);
+      if (match != null) {
+        final left = match.group(1)!.trim();
+        final right = match.group(2)!.trim();
+        if (left.isNotEmpty && right.isNotEmpty) {
+          return (title: right, artist: left);
+        }
+      }
+    }
+    return (title: name, artist: 'Unknown');
+  }
+
+  ProSong _buildSongFromMetadata(
+      Map<String, dynamic> metaJson, String filePath) {
+    final fromFile = _parseFileNameInfo(filePath);
+    final title = _cleanMetaText(metaJson['title']) ?? fromFile.title;
+    final artist = _cleanMetaText(metaJson['artist']) ?? fromFile.artist;
+    final song = ProSong.fromJson(metaJson, path: filePath);
+    song.title = title;
+    song.artist = artist;
+    return song;
+  }
+
   ProSong _buildLocalSong(String filePath, {String? title}) {
+    final fromFile = _parseFileNameInfo(filePath);
     return ProSong(
       id: null,
-      title: title ?? p.basenameWithoutExtension(filePath),
-      artist: 'Unknown',
+      title: _cleanMetaText(title) ?? fromFile.title,
+      artist: fromFile.artist,
       album: 'Unknown',
       imgItems: null,
       year: 'Unknown Year',
@@ -290,7 +335,8 @@ class _SettingsWidgetState extends State<SettingsWidget> {
       await for (final entity
           in dir.list(recursive: false, followLinks: false)) {
         if (entity is! File) continue;
-        final ext = p.extension(entity.path).toLowerCase().replaceFirst('.', '');
+        final ext =
+            p.extension(entity.path).toLowerCase().replaceFirst('.', '');
         if (_lyricExtensions.contains(ext)) {
           _addLyricToIndex(index, entity);
         }
@@ -320,9 +366,11 @@ class _SettingsWidgetState extends State<SettingsWidget> {
         _showMessage("文件夹不存在: $path");
         return;
       }
-      await for (final entity in dir.list(recursive: true, followLinks: false)) {
+      await for (final entity
+          in dir.list(recursive: true, followLinks: false)) {
         if (entity is! File) continue;
-        final ext = p.extension(entity.path).toLowerCase().replaceFirst('.', '');
+        final ext =
+            p.extension(entity.path).toLowerCase().replaceFirst('.', '');
         if (_audioExtensions.contains(ext)) {
           files.add(entity);
         } else if (_lyricExtensions.contains(ext)) {
@@ -334,8 +382,7 @@ class _SettingsWidgetState extends State<SettingsWidget> {
       _showMessage("无法读取文件夹: $path");
       return;
     }
-    files.sort(
-        (a, b) => a.path.toLowerCase().compareTo(b.path.toLowerCase()));
+    files.sort((a, b) => a.path.toLowerCase().compareTo(b.path.toLowerCase()));
     if (files.isEmpty) {
       _showMessage("该文件夹下没有找到音频文件");
       return;
@@ -343,23 +390,18 @@ class _SettingsWidgetState extends State<SettingsWidget> {
     final before = songs.proPlaySongList.length;
     var matchedLyrics = 0;
     for (final file in files) {
-      ProSong song;
+      ProSong song = _buildLocalSong(file.path);
       try {
         final fileMetadataRaw =
             await PlayUtils.songMetadata(filePath: file.path);
         if (fileMetadataRaw.isNotEmpty) {
           final metaJson = jsonDecode(fileMetadataRaw.trim());
           if (metaJson is Map<String, dynamic>) {
-            song = ProSong.fromJson(metaJson, path: file.path);
-          } else {
-            song = _buildLocalSong(file.path);
+            song = _buildSongFromMetadata(metaJson, file.path);
           }
-        } else {
-          song = _buildLocalSong(file.path);
         }
       } catch (e) {
         print("parse metadata failed: ${file.path} -> $e");
-        song = _buildLocalSong(file.path);
       }
       final lyric = _findLyricFile(file, lyricIndex, title: song.title);
       if (lyric != null) {
@@ -369,6 +411,7 @@ class _SettingsWidgetState extends State<SettingsWidget> {
       final existingIdx =
           songs.proPlaySongList.indexWhere((e) => e.url == file.path);
       if (existingIdx >= 0) {
+        await songs.updateMetadataForUrl(file.path, song);
         if (lyric != null) {
           await songs.updateLyricsForUrl(file.path, [lyric.path]);
         }
@@ -387,7 +430,16 @@ class _SettingsWidgetState extends State<SettingsWidget> {
   Future<void> _scanLocalSongs() async {
     var allowedExtensions = null;
     if (!Platform.isAndroid) {
-      allowedExtensions = ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'ape', 'midi'];
+      allowedExtensions = [
+        'mp3',
+        'wav',
+        'ogg',
+        'm4a',
+        'aac',
+        'flac',
+        'ape',
+        'midi'
+      ];
     }
     FilePickerResult? result = await FilePicker.platform.pickFiles(
         allowMultiple: true,
@@ -400,7 +452,7 @@ class _SettingsWidgetState extends State<SettingsWidget> {
       for (var file in result.files) {
         final filePath = file.path;
         if (filePath == null || filePath.isEmpty) continue;
-        ProSong? song;
+        ProSong song = _buildLocalSong(filePath);
         try {
           var fileMetadataRaw =
               await PlayUtils.songMetadata(filePath: filePath);
@@ -409,20 +461,28 @@ class _SettingsWidgetState extends State<SettingsWidget> {
             print("fileMetadata :$fileMetadata");
             var metaJson = jsonDecode(fileMetadata);
             if (metaJson is Map<String, dynamic>) {
-              song = ProSong.fromJson(metaJson, path: filePath);
+              song = _buildSongFromMetadata(metaJson, filePath);
               print("metaJson :$metaJson");
             }
           }
         } catch (e) {
           print("parse metadata failed: $filePath -> $e");
         }
-        song ??= _buildLocalSong(filePath);
         final lyric =
             await _findLyricNearAudio(File(filePath), title: song.title);
         if (lyric != null) {
           song.setLyrics([lyric.path]);
         }
-        songs.add(song);
+        final existingIdx =
+            songs.proPlaySongList.indexWhere((e) => e.url == filePath);
+        if (existingIdx >= 0) {
+          await songs.updateMetadataForUrl(filePath, song);
+          if (lyric != null) {
+            await songs.updateLyricsForUrl(filePath, [lyric.path]);
+          }
+        } else {
+          songs.add(song);
+        }
         songList.add(filePath);
       }
       print("songs :$songList");
@@ -438,17 +498,43 @@ class _SettingsWidgetState extends State<SettingsWidget> {
   }
 
   Future<Widget> getlocalSongs(List<ProSong> pSongs) async {
-    return ListView.builder(
-        itemCount: pSongs.length,
-        itemBuilder: (ctx, idx) {
-          return TextButton(
-              onPressed: () async {
-                // int id = songs.add(pSongs[idx]);
-                // PlayStatus.getInstance().newPlayIdx = idx;
-                await PlayUtils.toPlay(idx: idx);
-              },
-              child: Text('${pSongs[idx].title} - ${pSongs[idx].artist}'));
-        });
+    return ListView.separated(
+      itemCount: pSongs.length,
+      separatorBuilder: (ctx, idx) => const Divider(height: 1),
+      itemBuilder: (ctx, idx) {
+        final song = pSongs[idx];
+        return InkWell(
+          onTap: () async {
+            await PlayUtils.toPlay(idx: idx);
+          },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    song.title ?? '',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 150),
+                  child: Text(
+                    song.artist ?? '',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    style: const TextStyle(color: Colors.black54),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   List<Widget> iconsBut(AsyncValueChanged event) {
@@ -457,18 +543,18 @@ class _SettingsWidgetState extends State<SettingsWidget> {
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 2),
           child: GestureDetector(
-          child: Container(
-            decoration: BoxDecoration(
-                color: Colors.blue, borderRadius: BorderRadius.circular(10)),
-            child: ElevatedButton2(
-              icon: Icon(feature.value['icon']),
-              label: Text(feature.value['label']),
+            child: Container(
+              decoration: BoxDecoration(
+                  color: Colors.blue, borderRadius: BorderRadius.circular(10)),
+              child: ElevatedButton2(
+                icon: Icon(feature.value['icon']),
+                label: Text(feature.value['label']),
+              ),
             ),
+            onTap: () async {
+              await event.call(feature.key);
+            },
           ),
-          onTap: () async {
-            await event.call(feature.key);
-          },
-        ),
         );
       },
     ).toList();

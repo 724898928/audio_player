@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:path/path.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -42,8 +43,9 @@ class DatabaseHelper {
       return await openDatabase(path,
           version: 1, onCreate: _onCreate, onUpgrade: _onUpgrade);
     } else if (Platform.isWindows) {
-      var databaseFactory = databaseFactoryFfi;
-      return await databaseFactory.openDatabase(inMemoryDatabasePath,
+      final supportDir = await getApplicationSupportDirectory();
+      final dbPath = join(supportDir.path, dbName);
+      return await databaseFactoryFfi.openDatabase(dbPath,
           options: OpenDatabaseOptions(
             version: 1,
             onCreate: _onCreate,
@@ -104,23 +106,41 @@ class DatabaseHelper {
     final db = await database;
     await db.transaction((txn) async {
       for (var song in songs) {
-        await txn.insert(tableName, song.toSqlMap());
+        final newId = await txn.insert(tableName, song.toSqlMap());
+        if (song.id == null && newId > 0) {
+          song.id = newId.toString();
+        }
       }
     });
   }
 
   Future<int> addSong(ProSong song) async {
     final db = await database;
-    return await db.insert(tableName, song.toSqlMap());
+    final newId = await db.insert(tableName, song.toSqlMap());
+    if (song.id == null && newId > 0) {
+      song.id = newId.toString();
+    }
+    return newId;
   }
 
   Future<int> delSong(ProSong song) async {
     final db = await database;
-    return await db.delete(
-      tableName,
-      where: 'id = ?',
-      whereArgs: [song.id],
-    );
+    var deleted = 0;
+    if (song.id != null) {
+      deleted = await db.delete(
+        tableName,
+        where: 'id = ?',
+        whereArgs: [song.id],
+      );
+    }
+    if (deleted == 0 && (song.url ?? '').isNotEmpty) {
+      deleted = await db.delete(
+        tableName,
+        where: '$url = ?',
+        whereArgs: [song.url],
+      );
+    }
+    return deleted;
   }
 
   Future<int> updateSongByUrl(ProSong song) async {
@@ -136,12 +156,24 @@ class DatabaseHelper {
 
   Future<int> upsertSong(ProSong song) async {
     final db = await database;
-    if (song.id == null) {
-      return await db.insert(tableName, song.toSqlMap());
-    } else {
-      return await db.update(tableName, song.toSqlMap(),
+    final values = song.toSqlMap()..remove(id);
+    var updated = 0;
+    if (song.id != null) {
+      updated = await db.update(tableName, values,
           where: '$id = ?', whereArgs: [song.id]);
     }
+    if (updated == 0 && (song.url ?? '').isNotEmpty) {
+      updated = await db.update(tableName, values,
+          where: '$url = ?', whereArgs: [song.url]);
+    }
+    if (updated == 0) {
+      final newId = await db.insert(tableName, song.toSqlMap());
+      if (song.id == null && newId > 0) {
+        song.id = newId.toString();
+      }
+      return newId;
+    }
+    return updated;
   }
 
   Future<List<ProSong>> getSongs({bool? favorite}) async {

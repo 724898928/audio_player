@@ -1,98 +1,194 @@
 package com.lee;
 
 import android.media.MediaMetadataRetriever;
-import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
 
 import androidx.annotation.RequiresApi;
-import androidx.media3.common.MediaItem;
 
-import java.io.File;
-import java.io.IOException;
+import org.json.JSONObject;
 
 public class MusicUtils {
     private final static String TAG = MusicUtils.class.getSimpleName();
-
-//
-//    static {
-//        Log.i(TAG, "System.rust_lib_audio_player ");
-//        System.loadLibrary("rust_lib_audio_player");  // 加载.so文件
-//    }
-//    public static native String  getSongMetadata(String filePath);
+    private final static String TRACK_SEPARATORS = "._-、．－＿。";
 
     @RequiresApi(api = Build.VERSION_CODES.GINGERBREAD_MR1)
     public static String getSongMetadata(String filePath) {
-        Log.i(TAG, "getSongMetadata  filePath: "+filePath);
-        MediaItem mediaItem = null;
+        Log.i(TAG, "getSongMetadata  filePath: " + filePath);
+        String title = null;
+        String artist = null;
+        String album = null;
+        String year = null;
+        String track = null;
+        String genre = null;
+
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
         try {
-             mediaItem = MediaItem.fromUri(filePath);
-            if (null != mediaItem && null != mediaItem.mediaMetadata && null != mediaItem.mediaMetadata.title){
-                Log.i(TAG, "getSongMetadata  mediaItem.mediaMetadata: "+mediaItem.mediaMetadata);
-                String title = String.valueOf(mediaItem.mediaMetadata.title);
-                String artist =  String.valueOf(mediaItem.mediaMetadata.artist);
-                String album =  String.valueOf(mediaItem.mediaMetadata.albumArtist);
-                String year =  String.valueOf(mediaItem.mediaMetadata.releaseYear);
-                String track =  String.valueOf(mediaItem.mediaMetadata.trackNumber);
-                String genre =   String.valueOf(mediaItem.mediaMetadata.genre);
-                String res = String.format("{\"title\":\"%s\",\"artist\":\"%s\",\"album\":\"%s\",\"year\":\"%s\",\"track\":\"%s\",\"genre\":\"%s\"}",
-                        title, artist, album, year, track, genre);
-                Log.i(TAG, "getSongMetadata  res: "+res);
-                return res;
+            retriever.setDataSource(filePath);
+            title = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE));
+            artist = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST));
+            if (!isUsable(artist)) {
+                artist = cleanText(retriever.extractMetadata(
+                        MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST));
             }
-        }catch (Exception e){
-            e.printStackTrace();
+            album = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM));
+            year = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR));
+            track = normalizeTrack(cleanText(
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)));
+            genre = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE));
+        } catch (Exception e) {
+            Log.w(TAG, "getSongMetadata failed for " + filePath, e);
+        } finally {
+            try {
+                retriever.release();
+            } catch (Exception e) {
+                Log.w(TAG, "MediaMetadataRetriever release failed", e);
+            }
         }
-        String[] filename = filePath.split("[\\/,.]");
-        if (filename.length >=2){
-            return "{\"title\":\"" + filename[filename.length -2]+"\"}";
+
+        String[] fallback = parseFileName(filePath);
+        if (!isUsable(title)) {
+            title = fallback[1];
         }
-        return "";
+        if (!isUsable(artist)) {
+            artist = isUsable(fallback[0]) ? fallback[0] : "Unknown";
+        }
+
+        try {
+            JSONObject json = new JSONObject();
+            json.put("title", title == null ? "" : title);
+            json.put("artist", artist == null ? "" : artist);
+            json.put("album", album == null ? "" : album);
+            json.put("year", year == null ? "" : year);
+            json.put("track", track == null ? "" : track);
+            json.put("genre", genre == null ? "" : genre);
+            String res = json.toString();
+            Log.i(TAG, "getSongMetadata  res: " + res);
+            return res;
+        } catch (Exception e) {
+            Log.w(TAG, "getSongMetadata json failed", e);
+            return "";
+        }
+    }
+
+    private static String normalizeTrack(String value) {
+        if (value == null) {
+            return null;
+        }
+        String result = value.split("/")[0].trim();
+        return result.isEmpty() ? null : result;
+    }
+
+    private static String cleanText(String value) {
+        if (value == null) {
+            return null;
+        }
+        String text = value.replace("\u0000", "").trim();
+        if (text.isEmpty() || text.equalsIgnoreCase("null")) {
+            return null;
+        }
+        return text;
+    }
+
+    private static boolean isUsable(String value) {
+        String text = cleanText(value);
+        return text != null && !text.equalsIgnoreCase("unknown");
+    }
+
+    private static String stripTrackPrefix(String name) {
+        int idx = 0;
+        int digits = 0;
+        while (idx < name.length() && digits < 3) {
+            char c = name.charAt(idx);
+            if (c >= '0' && c <= '9') {
+                digits++;
+                idx++;
+            } else {
+                break;
+            }
+        }
+        if (digits == 0 || idx >= name.length()) {
+            return name;
+        }
+        if (name.charAt(idx) >= '0' && name.charAt(idx) <= '9') {
+            return name;
+        }
+        int restStart = idx;
+        while (restStart < name.length() && Character.isWhitespace(name.charAt(restStart))) {
+            restStart++;
+        }
+        if (restStart >= name.length()) {
+            return name;
+        }
+        boolean hadSpace = restStart > idx;
+        char first = name.charAt(restStart);
+        if (TRACK_SEPARATORS.indexOf(first) >= 0) {
+            int after = restStart + 1;
+            while (after < name.length()) {
+                char c = name.charAt(after);
+                if (Character.isWhitespace(c) || TRACK_SEPARATORS.indexOf(c) >= 0) {
+                    after++;
+                } else {
+                    break;
+                }
+            }
+            if (after < name.length()) {
+                return name.substring(after);
+            }
+        } else if (hadSpace) {
+            return name.substring(restStart);
+        }
+        return name;
+    }
+
+    private static String[] splitArtistTitle(String name) {
+        String[] separators = {" - ", " – ", " — ", "－"};
+        for (String sep : separators) {
+            int pos = name.indexOf(sep);
+            if (pos > 0) {
+                String left = name.substring(0, pos).trim();
+                String right = name.substring(pos + sep.length()).trim();
+                if (!left.isEmpty() && !right.isEmpty()) {
+                    return new String[]{left, right};
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String[] parseFileName(String filePath) {
+        if (filePath == null) {
+            return new String[]{null, ""};
+        }
+        String name = filePath;
+        int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+        if (slash >= 0) {
+            name = name.substring(slash + 1);
+        }
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) {
+            name = name.substring(0, dot);
+        }
+        name = name.trim();
+        if (name.isEmpty()) {
+            return new String[]{null, ""};
+        }
+        String cleaned = stripTrackPrefix(name).trim();
+        if (cleaned.isEmpty()) {
+            return new String[]{null, name};
+        }
+        String[] parts = splitArtistTitle(cleaned);
+        if (parts != null) {
+            String artist = cleanText(parts[0]);
+            String title = cleanText(parts[1]);
+            return new String[]{artist, title != null ? title : cleaned};
+        }
+        String onlyTitle = cleanText(cleaned);
+        return new String[]{null, onlyTitle != null ? onlyTitle : name};
     }
 
     @RequiresApi(api = Build.VERSION_CODES.GINGERBREAD_MR1)
     public static String extractMetadata(String filePath) {
-        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
-        try {
-            // 方式1：通过文件路径
-            retriever.setDataSource(filePath);
-
-            // 方式2：通过 Uri（适用于 ContentProvider）
-            // retriever.setDataSource(context, Uri.parse("content://media/external/audio/media/123"));
-
-            // 获取常见元数据
-            String title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE);
-            String artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST);
-            String year = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR);
-            String album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);
-            String track = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER);
-            String duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
-            String genre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE);
-
-            // 获取专辑封面（返回 byte[]）
-            byte[] albumArt = retriever.getEmbeddedPicture();
-
-            Log.i("Metadata",
-                    "Title: " + title + "\n" +
-                            "Artist: " + artist + "\n" +
-                            "Album: " + album + "\n" +
-                            "Duration: " + duration + " ms");
-            return String.format("{\"title\":\"%s\",\"artist\":\"%s\",\"album\":\"%s\",\"year\":\"%s\",\"track\":\"%s\",\"genre\":\"%s\"}",
-                    title, artist, album, year, track, genre);
-        } catch (Exception e) {
-            e.printStackTrace();
-        } finally {
-            try {
-                retriever.release(); // 必须释放资源
-            } catch (IOException e) {
-                e.printStackTrace();
-            }
-        }
-        String[] filename = filePath.split("[\\/,.]");
-        if (filename.length >=2){
-            return "{\"title\":\"" + filename[filename.length -2]+"\"}";
-        }
-        return "";
+        return getSongMetadata(filePath);
     }
-
 }

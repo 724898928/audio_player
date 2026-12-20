@@ -9,14 +9,16 @@ import '../common/DatabaseHelper.dart';
 class Songlist extends ChangeNotifier {
   final DatabaseHelper _dbHelper = DatabaseHelper.instance;
   // 私有构造函数
-   List<ProSong> proPlaySongList = [];
+  List<ProSong> proPlaySongList = [];
 
-  Songlist._iniernal(){
-    Future.delayed(Duration.zero,()async{
+  Songlist._iniernal() {
+    Future.delayed(Duration.zero, () async {
       final dbSongs = await _dbHelper.getSongs();
       if (dbSongs.isNotEmpty && proPlaySongList.isEmpty) {
         proPlaySongList = dbSongs;
-        PlayUtils.setList2Player(songs: proPlaySongList.map((e) => e.url ?? "").toList());
+        PlayUtils.setList2Player(
+            songs: proPlaySongList.map((e) => e.url ?? "").toList());
+        notifyListeners();
       }
     });
   }
@@ -30,10 +32,11 @@ class Songlist extends ChangeNotifier {
     return _singleton;
   }
 
-
   int add(ProSong item) {
     final url = item.url ?? "";
-    final idx = proPlaySongList.indexOf(item);
+    var idx = url.isNotEmpty
+        ? proPlaySongList.indexWhere((e) => e.url == url)
+        : proPlaySongList.indexOf(item);
     if (idx >= 0) {
       // 已存在：若这次拿到了真实地址，则原地更新（旧条目 URL 可能为空）
       final existing = proPlaySongList[idx];
@@ -81,6 +84,14 @@ class Songlist extends ChangeNotifier {
     }
   }
 
+  Future<void> toggleFavorite(ProSong item) async {
+    final idx = proPlaySongList.indexOf(item);
+    final song = idx >= 0 ? proPlaySongList[idx] : item;
+    song.isFavorite = !(song.isFavorite ?? false);
+    await _dbHelper.upsertSong(song);
+    notifyListeners();
+  }
+
   Future<void> updateLyricsForUrl(String url, List<dynamic>? lyrics) async {
     if (lyrics == null || lyrics.isEmpty) return;
     final idx = proPlaySongList.indexWhere((e) => e.url == url);
@@ -97,13 +108,47 @@ class Songlist extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> remove(ProSong item) async{
-    var idx = proPlaySongList.indexOf(item);
+  Future<void> updateMetadataForUrl(String url, ProSong item) async {
+    final idx = proPlaySongList.indexWhere((e) => e.url == url);
     if (idx < 0) return;
-    proPlaySongList.removeAt(idx);
-   await PlayUtils.removeSong(idx);
-   await _dbHelper.delSong(item);
+    final existing = proPlaySongList[idx];
+    var changed = false;
+
+    final title = item.title?.trim();
+    final existingTitle = existing.title?.trim();
+    if (title != null &&
+        title.isNotEmpty &&
+        title != existingTitle &&
+        (title.toLowerCase() != 'unknown' ||
+            existingTitle == null ||
+            existingTitle.isEmpty)) {
+      existing.title = title;
+      changed = true;
+    }
+
+    final artist = item.artist?.trim();
+    final existingArtist = existing.artist?.trim();
+    if (artist != null &&
+        artist.isNotEmpty &&
+        artist != existingArtist &&
+        (artist.toLowerCase() != 'unknown' ||
+            existingArtist == null ||
+            existingArtist.isEmpty)) {
+      existing.artist = artist;
+      changed = true;
+    }
+
+    if (!changed) return;
+    await _dbHelper.updateSongByUrl(existing);
     notifyListeners();
   }
 
+  Future<void> remove(ProSong item) async {
+    var idx = proPlaySongList.indexOf(item);
+    if (idx < 0) return;
+    proPlaySongList.removeAt(idx);
+    await PlayUtils.removeSong(idx);
+    await _dbHelper.delSong(item);
+    notifyListeners();
+  }
 }

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:audio_player/src/lee/common/DatabaseHelper.dart';
 import 'package:audio_player/src/lee/common/PlayUtils.dart';
 import 'package:audio_player/src/lee/model/Song.dart';
 import 'package:audio_player/src/lee/model/SongList.dart';
@@ -251,8 +250,7 @@ class Utils {
                         '${songs[idx].title.toString()}  ${songs[idx].artist.toString()}',overflow: TextOverflow.ellipsis),)),
                      Expanded(flex: 1, child:  IconButton(
                          onPressed: () async{
-                           songs[idx].isFavorite = !songs[idx].isFavorite!;
-                           await DatabaseHelper.instance.upsertSong(songs[idx]);
+                           await Songlist.getInstance().toggleFavorite(songs[idx]);
                            setState(() {});
                          },
                          icon: Icon(songs[idx].isFavorite == true

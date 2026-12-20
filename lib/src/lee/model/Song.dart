@@ -75,9 +75,8 @@ class LyricParser {
       }
       final lyric = Lyric(
         text: text,
-        translation: translation == null || translation.isEmpty
-            ? null
-            : translation,
+        translation:
+            translation == null || translation.isEmpty ? null : translation,
       );
       for (final match in matches) {
         final minutes = int.tryParse(match.group(1) ?? '0') ?? 0;
@@ -123,9 +122,9 @@ abstract class BaseSong {
 
 // 要播放的歌
 class ProSong implements BaseSong {
-  final String? id;
-  final String? title;
-  final String? artist;
+  String? id;
+  String? title;
+  String? artist;
   final String? album;
   final List<dynamic>? imgItems;
   List<dynamic>? lyrics;
@@ -163,20 +162,35 @@ class ProSong implements BaseSong {
     }
   }
 
+  static bool _parseFavorite(dynamic value) {
+    if (value == true) return true;
+    if (value == null) return false;
+    if (value is num) return value != 0;
+    final raw = value.toString().trim().toLowerCase();
+    return raw == '1' || raw == 'true';
+  }
+
+  static String? _cleanText(dynamic value) {
+    if (value == null) return null;
+    final text = value.toString().replaceAll('\u0000', '').trim();
+    if (text.isEmpty || text.toLowerCase() == 'null') return null;
+    return text;
+  }
+
   factory ProSong.fromJson(Map<String, dynamic> json, {String? path}) {
     print("ProSong.fromJson json: ${json.toString()}");
     return ProSong(
-      id: json['id']?.toString(),
-      title: json['title']?.toString(),
-      artist: json['artist'] ?? 'Unknown',
-      album: json['album'] ?? 'Unknown',
+      id: _cleanText(json['id']),
+      title: _cleanText(json['title']),
+      artist: _cleanText(json['artist']) ?? 'Unknown',
+      album: _cleanText(json['album']) ?? 'Unknown',
       imgItems: _parseList(json['imgItems']),
-      year: json['year']?.toString(),
-      track: json['track']?.toString(),
-      genre: json['genre']?.toString(),
+      year: _cleanText(json['year']),
+      track: _cleanText(json['track']),
+      genre: _cleanText(json['genre']),
       lyrics: _parseList(json['lyrics']),
-      url: json['url'] ?? path,
-      isFavorite: json['isFavorite'] == 1 ? true : false,
+      url: _cleanText(json['url']) ?? path,
+      isFavorite: _parseFavorite(json['isFavorite']),
     );
   }
 
@@ -349,9 +363,11 @@ class SearchSong implements BaseSong {
     proSong = ProSong(
       id: id,
       title: name,
-      artist:
-          singers?.isNotEmpty == true ? singers!.last['name']?.toString() : null,
-      album: albums?.isNotEmpty == true ? albums!.last['name']?.toString() : null,
+      artist: singers?.isNotEmpty == true
+          ? singers!.last['name']?.toString()
+          : null,
+      album:
+          albums?.isNotEmpty == true ? albums!.last['name']?.toString() : null,
       lyrics: [lyricUrl],
       url: null,
       imgItems: imgItems,
@@ -399,8 +415,7 @@ class SearchSong implements BaseSong {
 
   /// 解析真实播放地址并加入播放列表，返回索引（-1 表示解析失败，不入列表）。
   Future<int> getPlaySong() async {
-    final url =
-        platform == null ? null : await platform!.getPlayUrl(this);
+    final url = platform == null ? null : await platform!.getPlayUrl(this);
     if (url == null || url.isEmpty) {
       return -1;
     }

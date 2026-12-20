@@ -6,49 +6,81 @@ import '../common/PlayUtils.dart';
 import '../component/featureContext.dart';
 
 class SongsListView extends StatefulWidget {
-  SongsListView({super.key});
-  _SongsListViewState favouriteState = _SongsListViewState();
-  @override
-  State<SongsListView> createState() => favouriteState;
+  const SongsListView({super.key});
 
-  void updateView() {
-    favouriteState.updateView();
-  }
+  @override
+  State<SongsListView> createState() => _SongsListViewState();
 }
 
 class _SongsListViewState extends State<SongsListView> {
-  List<ProSong> songs = Songlist.getInstance().proPlaySongList.where((e)=>e.isFavorite==true).toList();
+  final Songlist songlist = Songlist.getInstance();
 
   @override
   void initState() {
     super.initState();
+    songlist.addListener(_handleSonglistChanged);
   }
 
-  void updateView() {
-    if (mounted) {
-      setState(() {});
-    }
+  @override
+  void dispose() {
+    songlist.removeListener(_handleSonglistChanged);
+    super.dispose();
+  }
+
+  void _handleSonglistChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
+    final songs =
+        songlist.proPlaySongList.where((e) => e.isFavorite == true).toList();
     return FeatureContext(
-        child: Card(
-      child: ListView.builder(
-          itemCount:songs.length,
-          itemBuilder: (ctx, idx) {
-            return TextButton(
-                onPressed: () async {
-                  // int id = songs.add(pSongs[idx]);
-                  //  PlayStatus.getInstance().newPlayIdx = idx;
-                  final realIdx = Songlist.getInstance()
-                      .proPlaySongList
-                      .indexOf(songs[idx]);
-                  await PlayUtils.toPlay(idx: realIdx < 0 ? idx : realIdx);
-                },
+      child: Card(
+        child: songs.isEmpty
+            ? const Center(
                 child: Text(
-                    '${songs[idx].title} - ${songs[idx].artist}'));
-          }),
-    ));
+                  '还没有喜欢的歌曲',
+                  style: TextStyle(color: Colors.black54),
+                ),
+              )
+            : ListView.separated(
+                itemCount: songs.length,
+                separatorBuilder: (ctx, i) => const Divider(height: 1),
+                itemBuilder: (ctx, idx) {
+                  final ProSong song = songs[idx];
+                  return ListTile(
+                    leading: const Icon(
+                      Icons.favorite,
+                      color: Colors.redAccent,
+                    ),
+                    title: Text(
+                      song.title ?? '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      song.artist ?? '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: IconButton(
+                      tooltip: '取消喜欢',
+                      icon: const Icon(
+                        Icons.favorite,
+                        color: Colors.redAccent,
+                      ),
+                      onPressed: () => songlist.toggleFavorite(song),
+                    ),
+                    onTap: () async {
+                      final realIdx =
+                          songlist.proPlaySongList.indexOf(song);
+                      await PlayUtils.toPlay(idx: realIdx < 0 ? idx : realIdx);
+                    },
+                  );
+                },
+              ),
+      ),
+    );
   }
 }

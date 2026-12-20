@@ -1,6 +1,7 @@
 import 'dart:collection';
 import 'dart:convert';
 
+import 'package:audio_player/src/lee/model/BasePlatform.dart';
 import 'package:audio_player/src/lee/model/SongList.dart';
 import 'package:flutter/material.dart';
 
@@ -253,6 +254,12 @@ class SearchSong implements BaseSong {
   final String? vipType;
   final String? chargeAuditions;
   final String? scopeOfcopyright;
+  // 平台特有标识
+  final String? hash; // 酷狗
+  final String? rid; // 酷我
+  final String? songId; // 网易云 / 咪咕
+  // 来源平台：由各平台实现注入
+  BasePlatform? platform;
   late ProSong? proSong;
 
   set setSelected(bool value) {
@@ -264,40 +271,45 @@ class SearchSong implements BaseSong {
 
   SearchSong({
     this.selected = false,
-    required this.id,
-    required this.name,
-    required this.resourceType,
-    required this.contentId,
-    required this.copyrightId,
-    required this.singers,
-    required this.albums,
-    required this.tags,
-    required this.lyricUrl,
-    required this.imgItems,
-    required this.televisionNames,
-    required this.tones,
-    required this.relatedSongs,
-    required this.toneControl,
-    required this.rateFormats,
-    required this.newRateFormats,
-    required this.songType,
-    required this.isInDAlbum,
-    required this.digitalColumnId,
-    required this.mrcurl,
-    required this.songDescs,
-    required this.invalidateDate,
-    required this.isInSalesPeriod,
-    required this.dalbumId,
-    required this.isInSideDalbum,
-    required this.vipType,
-    required this.chargeAuditions,
-    required this.scopeOfcopyright,
+    this.id,
+    this.name,
+    this.resourceType,
+    this.contentId,
+    this.copyrightId,
+    this.singers,
+    this.albums,
+    this.tags,
+    this.lyricUrl,
+    this.imgItems,
+    this.televisionNames,
+    this.tones,
+    this.relatedSongs,
+    this.toneControl,
+    this.rateFormats,
+    this.newRateFormats,
+    this.songType,
+    this.isInDAlbum,
+    this.digitalColumnId,
+    this.mrcurl,
+    this.songDescs,
+    this.invalidateDate,
+    this.isInSalesPeriod,
+    this.dalbumId,
+    this.isInSideDalbum,
+    this.vipType,
+    this.chargeAuditions,
+    this.scopeOfcopyright,
+    this.hash,
+    this.rid,
+    this.songId,
+    this.platform,
   }) {
     proSong = ProSong(
       id: id,
       title: name,
-      artist: singers?.last['name'],
-      album: albums?.last['name'],
+      artist:
+          singers?.isNotEmpty == true ? singers!.last['name']?.toString() : null,
+      album: albums?.isNotEmpty == true ? albums!.last['name']?.toString() : null,
       lyrics: [lyricUrl],
       url: null,
       imgItems: imgItems,
@@ -310,42 +322,58 @@ class SearchSong implements BaseSong {
   factory SearchSong.fromJson(Map<String, dynamic> json) {
     return SearchSong(
         selected: false,
-        id: json['id'],
-        name: json['name'],
-        resourceType: json['resourceType'],
-        contentId: json['contentId'],
-        copyrightId: json['copyrightId'],
+        id: json['id']?.toString(),
+        name: json['name']?.toString(),
+        resourceType: json['resourceType']?.toString(),
+        contentId: json['contentId']?.toString(),
+        copyrightId: json['copyrightId']?.toString(),
         singers: json['singers'],
         albums: json['albums'],
         tags: json['tags'],
-        lyricUrl: json['lyricUrl'],
+        lyricUrl: json['lyricUrl']?.toString(),
         imgItems: json['imgItems'],
         televisionNames: json['televisionNames'],
         tones: json['tones'],
         relatedSongs: json['relatedSongs'],
-        toneControl: json['toneControl'],
+        toneControl: json['toneControl']?.toString(),
         rateFormats: json['rateFormats'],
         newRateFormats: json['newRateFormats'],
-        songType: json['songType'],
-        isInDAlbum: json['isInDAlbum'],
-        digitalColumnId: json['digitalColumnId'],
-        mrcurl: json['mrcurl'],
-        songDescs: json['songDescs'],
-        invalidateDate: json['invalidateDate'],
-        isInSalesPeriod: json['isInSalesPeriod'],
-        dalbumId: json['dalbumId'],
-        isInSideDalbum: json['isInSideDalbum'],
-        vipType: json['vipType'],
-        chargeAuditions: json['chargeAuditions'],
-        scopeOfcopyright: json['scopeOfcopyright']);
+        songType: json['songType']?.toString(),
+        isInDAlbum: json['isInDAlbum']?.toString(),
+        digitalColumnId: json['digitalColumnId']?.toString(),
+        mrcurl: json['mrcurl']?.toString(),
+        songDescs: json['songDescs']?.toString(),
+        invalidateDate: json['invalidateDate']?.toString(),
+        isInSalesPeriod: json['isInSalesPeriod']?.toString(),
+        dalbumId: json['dalbumId']?.toString(),
+        isInSideDalbum: json['isInSideDalbum']?.toString(),
+        vipType: json['vipType']?.toString(),
+        chargeAuditions: json['chargeAuditions']?.toString(),
+        scopeOfcopyright: json['scopeOfcopyright']?.toString(),
+        hash: json['hash']?.toString(),
+        rid: json['rid']?.toString(),
+        songId: json['songId']?.toString() ?? json['id']?.toString());
   }
 
-  int getPlaySong() {
-    var playUrl =
-        "https://app.pd.nf.migu.cn/MIGUM2.0/v1.0/content/sub/listenSong.do?toneFlag=E&netType=00&userId=15548614588710179085069&ua=Android_migu&version=5.1&copyrightId=${copyrightId}&contentId=${contentId}&resourceType=${resourceType}&channel=0";
-    var song = Songlist.getInstance();
-    proSong!.setUrl(playUrl);
-    return song.add(proSong!);
+  /// 解析真实播放地址并加入播放列表，返回索引（-1 表示解析失败，不入列表）。
+  Future<int> getPlaySong() async {
+    final url =
+        platform == null ? null : await platform!.getPlayUrl(this);
+    if (url == null || url.isEmpty) {
+      return -1;
+    }
+    proSong!.setUrl(url);
+    return Songlist.getInstance().add(proSong!);
+  }
+
+  /// 获取歌词（LRC 文本）。
+  Future<String?> getLyric() async {
+    return platform?.getLyric(this);
+  }
+
+  /// 获取封面图。
+  String? getSongPic({String? size}) {
+    return platform?.getSongPic(this, size: size);
   }
 
   void removeSong() {

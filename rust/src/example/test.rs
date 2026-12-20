@@ -22,21 +22,22 @@ fn main() -> Result<()> {
 
     // 设置循环播放模式
     player.set_play_mode(PlayMode::Loop)?;
-
-    // 播放5秒后切换到下一首
-    thread::sleep(Duration::from_secs(5));
-    player.next_song()?;
-    
-    // 再播放5秒后切换到上一首
-    thread::sleep(Duration::from_secs(5));
-    player.previous_song()?;
-
-    // 设置随机播放模式
-    player.set_play_mode(PlayMode::Random)?;
-
-    // 再播放10秒后停止
-    thread::sleep(Duration::from_secs(10));
-    player.stop()?;
+    player.seek(19.6);
+    loop{}
+    // // 播放5秒后切换到下一首
+    // thread::sleep(Duration::from_secs(5));
+    // player.next_song()?;
+    //
+    // // 再播放5秒后切换到上一首
+    // thread::sleep(Duration::from_secs(5));
+    // player.previous_song()?;
+    //
+    // // 设置随机播放模式
+    // player.set_play_mode(PlayMode::Random)?;
+    //
+    // // 再播放10秒后停止
+    // thread::sleep(Duration::from_secs(10));
+    // player.stop()?;
 
     Ok(())
 }

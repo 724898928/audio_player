@@ -1,9 +1,10 @@
+import 'dart:convert';
+
 import 'package:audio_player/src/lee/common/Utils.dart';
-import 'package:audio_player/src/lee/model/SongList.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
-import '../common/PlayUtils.dart';
 import '../component/CheckBoxList.dart';
 import 'BasePlatform.dart';
 import 'Song.dart';
@@ -35,7 +36,7 @@ class MiGu implements BasePlatform {
       "https://pd.musicapp.migu.cn/MIGUM2.0/v1.0/content/search_all.do?&ua=Android_migu&version=5.0.1&text=漠河舞厅&pageNo=1&pageSize=10&searchSwitch={'song':1,'album':0,'singer':0,'tagSong':0,'mvSong':0,'songlist':0,'bestShow':1}";
 
   String playUrl =
-      "https://app.pd.nf.migu.cn/MIGUM2.0/v1.0/content/sub/listenSong.do?toneFlag=E&netType=00&userId=15548614588710179085069&ua=Android_migu&version=5.1&copyrightId=69058500013&contentId=600929000001147576&resourceType=2&channel=0";
+      "https://app.pd.nf.migu.cn/MIGUM2.0/v1.0/content/sub/listenSong.do?toneFlag=HQ&netType=00&userId=15548614588710179085069&ua=Android_migu&version=5.1&copyrightId=69058500013&contentId=600929000001147576&resourceType=2&channel=0";
 
   String lyricUrl =
       "https://music.migu.cn/v3/api/music/audioPlayer/getLyric?copyrightId={copyrightId}";
@@ -44,6 +45,12 @@ class MiGu implements BasePlatform {
       "https://music.migu.cn/v3/api/music/audioPlayer/getSongPic?songId={songId}";
 
   List<SearchSong> proSongList = [];
+
+  @override
+  String get platformTag => 'migu';
+
+  @override
+  String get platformName => '咪咕音乐';
 
   MiGu setSearchUrl(String songName, int pageNo, int pageSize) {
     this.songName = songName;
@@ -62,32 +69,104 @@ class MiGu implements BasePlatform {
     this.copyrightId = copyrightId;
     this.contentId = contentId;
     this.resourceType = resourceType;
-    this.playUrl =
-        "https://app.pd.nf.migu.cn/MIGUM2.0/v1.0/content/sub/listenSong.do?toneFlag=E&netType=00&userId=15548614588710179085069&ua=Android_migu&version=5.1&copyrightId=${copyrightId}&contentId=${contentId}&resourceType=${resourceType}&channel=0";
+    // resourceType=E 对应 SQ(无损), resourceType=2 对应 HQ(高品)
+    final toneFlag = (resourceType?.toString() == 'E') ? 'SQ' : 'HQ';
+    this.playUrl = "https://app.pd.nf.migu.cn/MIGUM2.0/v1.0/content/sub/listenSong.do?toneFlag=$toneFlag&netType=00&userId=15548614588710179085069&ua=Android_migu&version=5.1&copyrightId=${copyrightId}&contentId=${contentId}&resourceType=${resourceType}&channel=0";
     return this;
   }
 
   @override
-  Future<MiGu> doGetSongs(String songName, int pageNo, int pageSize) async {
+  Future<List<SearchSong>> doGetSongs(String songName, int pageNo, int pageSize) async {
     print("doGetSongs songName :$songName");
     this.proSongList.clear();
     setSearchUrl(songName, pageNo, pageSize);
-    await PlayUtils.hget(this.searchUrl).then((value) {
-      //  print("value :$value \n");
-      if (value != null) {
-        var songs = value['songResultData']?['result'];
-       // print("songs :$songs \n");
-        if (songs != null) {
-          songs.forEach((song) {
-            var s = song as Map<String, dynamic>;
-            print("song :$s \n");
-            var proSong = SearchSong.fromJson(s);
-            proSongList.add(proSong);
-          });
+    final value = await Utils.getJson(this.searchUrl);
+    if (value != null) {
+      final songs = value['songResultData']?['result'];
+      if (songs is List) {
+        for (final song in songs) {
+          final s = song as Map<String, dynamic>;
+          final proSong = SearchSong.fromJson(s)..platform = this;
+          proSongList.add(proSong);
         }
       }
-    });
-    return this;
+    }
+    return List.from(proSongList);
+  }
+
+  @override
+  Future<String?> getPlayUrl(SearchSong song) async {
+    if (song.copyrightId == null || song.contentId == null) {
+      print("MiGu getPlayUrl: null copyrightId/contentId");
+      return null;
+    }
+    setPlayUrl(song.copyrightId!, song.contentId!, song.resourceType ?? resourceType);
+    print("MiGu getPlayUrl: $playUrl");
+    // listenSong.do 可能返回 MP3 音频流或 JSON，用 Range 只取前 2 字节判断
+    try {
+      final resp = await Utils.dio.get<List<int>>(playUrl,
+          options: Options(
+            responseType: ResponseType.bytes,
+            headers: {'Range': 'bytes=0-1'},
+            validateStatus: (_) => true,
+          ));
+      final bytes = resp.data;
+      if (bytes == null || bytes.isEmpty) return null;
+      final firstChar = String.fromCharCode(bytes[0]);
+      print("MiGu getPlayUrl first byte: 0x${bytes[0].toRadixString(16)} ('${firstChar}')");
+      if (firstChar == '{' || firstChar == '[') {
+        // JSON 响应，取完整数据解析
+        final raw = await Utils.getRaw(playUrl);
+        if (raw == null) return null;
+        try {
+          final respMap = jsonDecode(raw) as Map<String, dynamic>;
+          print("MiGu getPlayUrl resp(json): $respMap");
+          final data = respMap['data'];
+          if (data is Map) {
+            final url = (data['url'] ?? data['playUrl'])?.toString();
+            if (url != null && url.isNotEmpty) return url;
+          }
+        } catch (e) {
+          print("MiGu getPlayUrl parse error: $e");
+        }
+        return null;
+      }
+      // 音频流（ID3 头 I/0xFF 等），URL 本身就是播放地址
+      print("MiGu getPlayUrl: audio stream detected, using URL directly");
+      return playUrl;
+    } catch (e) {
+      print("MiGu getPlayUrl request failed: $e");
+      return null;
+    }
+  }
+
+  @override
+  Future<String?> getLyric(SearchSong song) async {
+    if (song.copyrightId == null) return null;
+    final map = await Utils.getJson(
+        "https://music.migu.cn/v3/api/music/audioPlayer/getLyric?copyrightId=${song.copyrightId}");
+    if (map == null) return null;
+    try {
+      final info = map['info'];
+      if (info is Map) return info['lyric']?.toString();
+    } catch (e) {
+      print("MiGu getLyric error: $e");
+    }
+    return null;
+  }
+
+  @override
+  String? getSongPic(SearchSong song, {String? size}) {
+    if (song.imgItems == null || song.imgItems!.isEmpty) return null;
+    for (final item in song.imgItems!) {
+      if (item is Map) {
+        if (size == null || item['imgSizeType'] == size) {
+          final img = item['img'];
+          if (img != null) return img.toString();
+        }
+      }
+    }
+    return song.imgItems!.first['img']?.toString();
   }
 
   MiGu setLyricUrl(String copyrightId) {
@@ -103,33 +182,17 @@ class MiGu implements BasePlatform {
   }
 
   @override
-  String getPlatformUrl() {
-    return 'https://www.migu.cn';
-  }
-
-  @override
-  String setPlatformUrl() {
-    return 'https://www.migu.cn';
-  }
-
-  @override
-  doSearch() {
-    // TODO: implement doSearch
-    throw UnimplementedError();
-  }
-
-  @override
-  Widget getWidget(ctx, Function(int, dynamic) callback) {
-    if (null == proSongList || proSongList.isEmpty) {
+  Widget getWidget(BuildContext ctx, Function(int, dynamic) callback, List<SearchSong> results) {
+    if (null == results || results.isEmpty) {
       return Container();
     }
     return CheckBoxList(
-        searchSelected: proSongList,
+        searchSelected: results,
         callback: (idx, v) {
           if (v) {
-            proSongList[idx].getPlaySong();
+            results[idx].getPlaySong();
           } else {
-            proSongList[idx].removeSong();
+            results[idx].removeSong();
           }
           callback(idx, v);
         });

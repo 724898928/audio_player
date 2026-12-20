@@ -1,6 +1,9 @@
 import 'package:audio_player/src/lee/common/PlayUtils.dart';
 import 'package:audio_player/src/lee/model/SongList.dart';
 import 'package:audio_player/src/lee/model/MiGu.dart';
+import 'package:audio_player/src/lee/model/Kuwo.dart';
+import 'package:audio_player/src/lee/model/Kugou.dart';
+import 'package:audio_player/src/lee/model/Netease.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:file_picker/file_picker.dart';
@@ -23,20 +26,18 @@ class _SearchState extends State<Search> {
   Widget container = Container();
   Widget? proSongs;
   bool selectAll = false;
-  late MiGu miGu;
   late List<BasePlatform> platformList = [
     MiGu.getInstance(),
+    Kuwo.getInstance(),
+    Kugou.getInstance(),
+    Netease.getInstance(),
   ];
   final TextEditingController _searchController = TextEditingController();
-  List<Map<String, dynamic>> labels = [
-    {'label': "Source1", 'value': 1},
-    {'label': "Source2", 'value': 2},
-    // {'label': "Source1", 'value': 1},
-  ];
   List<SearchSong> _searchResults = [];
   List<String> _searchHistory = ["流行音乐", "古典钢琴", "周杰伦"];
   List<String> _hotSearches = ["排行榜", "新歌速递", "经典老歌", "电子音乐"];
   bool _isSearching = false;
+  String? _lastQuery;
 
   @override
   void initState() {
@@ -50,13 +51,23 @@ class _SearchState extends State<Search> {
   }
 
   Future<void> _performSearch() async {
-    // 模拟搜索请求
-    var words = _searchController.text;
-    miGu = await platformTools.doGetSongs(_searchController.text, 1, 10);
+    var words = _searchController.text.trim();
+    if (words.isEmpty) {
+      _showToast("请输入搜索内容");
+      return;
+    }
     setState(() {
-      _searchResults = miGu.proSongList;
-      if (!_searchHistory.contains(_searchController.text)) {
-        _searchHistory.insert(0, _searchController.text);
+      _isSearching = true;
+      _searchResults.clear();
+    });
+    final results = await platformTools.doGetSongs(words, 1, 10);
+    if (!mounted) return;
+    setState(() {
+      _isSearching = false;
+      _searchResults = results;
+      _lastQuery = words;
+      if (!_searchHistory.contains(words)) {
+        _searchHistory.insert(0, words);
       }
     });
   }
@@ -64,10 +75,59 @@ class _SearchState extends State<Search> {
   void _handleSearchInput(String value) {
     setState(() {
       _isSearching = value.isNotEmpty;
+      _lastQuery = null;
       if (value.isEmpty) {
         _searchResults.clear();
       }
     });
+  }
+
+  void _onPlatformSelected(BasePlatform platform) {
+    if (platform == platformTools) return;
+    setState(() {
+      platformTools = platform;
+      _searchResults.clear();
+      _lastQuery = null;
+    });
+  }
+
+  Widget _buildPlatformSelector() {
+    return PopupMenuButton<BasePlatform>(
+      tooltip: "选择音乐平台",
+      onSelected: _onPlatformSelected,
+      itemBuilder: (ctx) => platformList
+          .map((p) => PopupMenuItem(
+                value: p,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      p == platformTools ? Icons.radio_button_checked : Icons.library_music,
+                      size: 18,
+                      color: p == platformTools ? Colors.blueAccent : Colors.grey,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(p.platformName),
+                  ],
+                ),
+              ))
+          .toList(),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.language, size: 16),
+            const SizedBox(width: 4),
+            Text(
+              platformTools.platformName,
+              style: const TextStyle(fontSize: 13, color: Colors.black87),
+            ),
+            const Icon(Icons.arrow_drop_down),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _buildSearchBar() {
@@ -92,6 +152,7 @@ class _SearchState extends State<Search> {
     setState(() {
       _searchResults.clear();
       _isSearching = false;
+      _lastQuery = null;
     });
   }
 
@@ -102,19 +163,77 @@ class _SearchState extends State<Search> {
         backgroundColor: Colors.blueAccent);
   }
 
-  Widget _buildResultItem(SearchSong song) {
-    return ListTile(
-      leading: ClipRRect(
-        borderRadius: BorderRadius.circular(8),
-        child: Image.network(
-          song.imgItems?.first["img"]!,
+  Widget _buildOnlineImage(SearchSong song) {
+    final cover = song.imgItems?.isNotEmpty == true
+        ? song.imgItems!.first['img']?.toString()
+        : null;
+    if (cover == null || cover.isEmpty) {
+      return SizedBox(
+        width: 50,
+        height: 50,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: Colors.grey.shade200,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: const Icon(Icons.music_note, color: Colors.grey),
+        ),
+      );
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Image.network(
+        cover,
+        width: 50,
+        height: 50,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => SizedBox(
           width: 50,
           height: 50,
-          fit: BoxFit.cover,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: Colors.grey.shade200,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: const Icon(Icons.music_note, color: Colors.grey),
+          ),
         ),
       ),
-      title: Text(song.name!),
-      subtitle: Text("${song.proSong?.artist} · ${song.proSong?.album ?? ""}"),
+    );
+  }
+
+  Widget _buildResultItem(SearchSong song) {
+    final artist = song.proSong?.artist ?? '';
+    final album = song.proSong?.album ?? '';
+    return ListTile(
+      leading: _buildOnlineImage(song),
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(song.name ?? '', overflow: TextOverflow.ellipsis),
+          ),
+          if (song.platform != null) ...[
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+              decoration: BoxDecoration(
+                color: Colors.blue[50],
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: Colors.blue.shade100),
+              ),
+              child: Text(
+                song.platform!.platformName,
+                style: const TextStyle(fontSize: 10, color: Colors.blueAccent),
+              ),
+            ),
+          ],
+        ],
+      ),
+      subtitle: Text(
+        "$artist · $album",
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
       trailing: Container(
         padding: EdgeInsets.zero,
         alignment: Alignment.centerRight,
@@ -131,8 +250,13 @@ class _SearchState extends State<Search> {
                   iconSize: 30,
                   onPressed: () async {
                     final path = await FilePicker.platform.getDirectoryPath();
-                    var res = song.getPlaySong();
                     if (null != path && path.isNotEmpty) {
+                      await song.getPlaySong();
+                      if (song.proSong?.url == null || song.proSong!.url!.isEmpty) {
+                        _showToast("无法获取播放地址",
+                            position: FlutterToastr.center);
+                        return;
+                      }
                       await Utils.download(song.proSong?.url, path, song.name!,
                           callBack: (v) {
                         if (v) {
@@ -146,12 +270,17 @@ class _SearchState extends State<Search> {
             ),
             CheckBoxWidget(
               isCheck: song.selected ?? false,
-              callback: (v) {
+              callback: (v) async {
                 song.selected = !song.selected!;
                 print("song.proSong  song.proSong:${song.proSong}");
                 if (song.selected!) {
-                  song.getPlaySong();
-                  Songlist.getInstance().add(song.proSong!);
+                  // getPlaySong 内部会在解析到真实地址后才加入播放列表，这里不能再次调用 add
+                  int idx = await song.getPlaySong();
+                  if (idx < 0) {
+                    song.selected = false;
+                    _showToast("无法获取播放地址",
+                        position: FlutterToastr.center);
+                  }
                 } else {
                   Songlist.getInstance().remove(song.proSong!);
                 }
@@ -202,6 +331,27 @@ class _SearchState extends State<Search> {
         shape: StadiumBorder(
           side: BorderSide(color: Colors.blue.shade100),
         ),
+      ),
+    );
+  }
+
+  Widget _buildEmptyResult() {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const Icon(Icons.search_off, size: 64, color: Colors.grey),
+          const SizedBox(height: 12),
+          Text(
+            '「$_lastQuery」没有找到结果',
+            style: const TextStyle(color: Colors.grey),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '尝试切换到其他音乐平台',
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
+          ),
+        ],
       ),
     );
   }
@@ -259,20 +409,29 @@ class _SearchState extends State<Search> {
     song.selected = !song.selected!;
     if (song.selected!) {
       int idx = songlist.proPlaySongList.indexOf(song.proSong!);
+      final storedUrl =
+          idx >= 0 ? (songlist.proPlaySongList[idx].url ?? "") : "";
+      // 已存在但地址为空（如旧版本残留），重新解析并原地更新
+      if (storedUrl.isEmpty) {
+        idx = await song.getPlaySong();
+      }
       if (idx < 0) {
-        idx = song.getPlaySong();
-        idx = Songlist.getInstance().add(song.proSong!);
+        _showToast("无法获取播放地址", position: FlutterToastr.center);
+        return;
       }
       await PlayUtils.toPlay(idx: idx);
     }
   }
 
   Widget _buildBodyContent() {
+    if (_isSearching) {
+      return const Center(child: CircularProgressIndicator());
+    }
     if (_searchResults.isNotEmpty) {
       return _buildSearchResults();
     }
-    if (_isSearching) {
-      return const Center(child: CircularProgressIndicator());
+    if (_lastQuery != null) {
+      return _buildEmptyResult();
     }
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -292,6 +451,7 @@ class _SearchState extends State<Search> {
       appBar: AppBar(
         title: _buildSearchBar(),
         actions: [
+          _buildPlatformSelector(),
           IconButton(
             icon: const Icon(Icons.close),
             onPressed: _clearSearch,

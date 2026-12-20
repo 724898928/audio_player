@@ -25,11 +25,30 @@ public class FlutterMethodPlugin implements MethodChannel.MethodCallHandler, Cal
 
     private MusicService musicService;
 
+    private static class PendingCall {
+        final MethodCall call;
+        final MethodChannel.Result result;
+
+        PendingCall(MethodCall call, MethodChannel.Result result) {
+            this.call = call;
+            this.result = result;
+        }
+    }
+
+    private final List<PendingCall> pendingCalls = new ArrayList<>();
+
     private FlutterMethodPlugin() {
     }
 
     public void setMusicService(MusicService musicService) {
         this.musicService = musicService;
+        if (null != musicService && !pendingCalls.isEmpty()) {
+            List<PendingCall> calls = new ArrayList<>(pendingCalls);
+            pendingCalls.clear();
+            for (PendingCall pending : calls) {
+                handleCall(pending.call, pending.result);
+            }
+        }
     }
 
     // 调用Flutter端方法, 无返回值
@@ -47,6 +66,16 @@ public class FlutterMethodPlugin implements MethodChannel.MethodCallHandler, Cal
     @Override
     public void onMethodCall(MethodCall call, MethodChannel.Result result) {
         Log.d(TAG, "onMethodCall call: " + call);
+        if (null == musicService) {
+            Log.w(TAG, "onMethodCall: musicService not connected yet, queue " + call.method);
+            pendingCalls.add(new PendingCall(call, result));
+            return;
+        }
+        handleCall(call, result);
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.GINGERBREAD_MR1)
+    private void handleCall(MethodCall call, MethodChannel.Result result) {
         Object res = null;
         Log.i(TAG, "configureFlutterEngine onMethodCall come from flutter reqPara: call.method: " + call.method + ", arguments : " + call.arguments);
         if (null != musicService) {
@@ -68,6 +97,13 @@ public class FlutterMethodPlugin implements MethodChannel.MethodCallHandler, Cal
                     Log.e(TAG, "onMethodCall: musicService==null");
                 }
                 // res = "这个是来自native的问候! SetPlayList";
+            } else if (call.method.equals("UpdateSong")) {
+                List<Object> para = call.arguments();
+                if (para.size() >= 2) {
+                    int idx = (int) para.get(0);
+                    String url = (String) para.get(1);
+                    musicService.updateSong(idx, url);
+                }
             } else if (call.method.equals("Play")) {
                 List<Object> para = call.arguments();
                 if (para.size() > 0) {
@@ -134,7 +170,13 @@ public class FlutterMethodPlugin implements MethodChannel.MethodCallHandler, Cal
             }else if (call.method.equals("Seek")) {
                 List<Object> para = call.arguments();
                 if (para.size() > 0) {
-                    long pross = Long.parseLong(""+para.get(0));
+                    Object arg = para.get(0);
+                    long pross;
+                    if (arg instanceof Number) {
+                        pross = ((Number) arg).longValue();
+                    } else {
+                        pross = (long) Double.parseDouble(String.valueOf(arg));
+                    }
                     musicService.seek(pross);
                 } else {
                     Log.e(TAG, "Seek == null");
@@ -142,7 +184,7 @@ public class FlutterMethodPlugin implements MethodChannel.MethodCallHandler, Cal
             }else if (call.method.equals("Speed")) {
                 List<Object> para = call.arguments();
                 if (para.size() > 0) {
-                    float pross = (float) para.get(0);
+                    float pross = ((Number) para.get(0)).floatValue();
                     musicService.setSpeed(pross);
                 } else {
                     Log.e(TAG, "Speed == null");
@@ -150,7 +192,7 @@ public class FlutterMethodPlugin implements MethodChannel.MethodCallHandler, Cal
             }else if (call.method.equals("Volume")) {
                 List<Object> para = call.arguments();
                 if (para.size() > 0) {
-                    float pross = (float) para.get(0);
+                    float pross = ((Number) para.get(0)).floatValue();
                     musicService.setVolume(pross);
                 } else {
                     Log.e(TAG, "Volume == null");

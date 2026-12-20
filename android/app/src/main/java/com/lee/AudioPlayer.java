@@ -5,7 +5,10 @@ import android.net.Uri;
 import android.util.Log;
 
 import androidx.annotation.OptIn;
+import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultDataSource;
@@ -35,6 +38,22 @@ public class AudioPlayer {
     private boolean isPressBut = false;
     private float playSpeed = 1.0f;
     private float volume = 1.0f;
+    private int consecutiveFailures = 0;
+    private PlaybackListener playbackListener;
+
+    public interface PlaybackListener {
+        void onPlaybackStateChanged();
+    }
+
+    public void setPlaybackListener(PlaybackListener listener) {
+        this.playbackListener = listener;
+    }
+
+    private void notifyPlaybackStateChanged() {
+        if (null != playbackListener) {
+            playbackListener.onPlaybackStateChanged();
+        }
+    }
 
     public AudioPlayer(Context context) {
         this.context = context;
@@ -56,8 +75,76 @@ public class AudioPlayer {
                 .setHandleAudioBecomingNoisy(true) // 耳机断开自动暂停
                 .build();
 
-        // 初始化 MediaSession（用于通知控制）
-        mediaSession = new MediaSession.Builder(context, player)
+        // 初始化 MediaSession（用于通知与锁屏控制）
+        // 通过 ForwardingPlayer 暴露上一首/下一首命令，否则锁屏和通知栏媒体控件不会显示切歌按钮
+        Player sessionPlayer = new ForwardingPlayer(player) {
+            @Override
+            public Player.Commands getAvailableCommands() {
+                return super.getAvailableCommands().buildUpon()
+                        .add(Player.COMMAND_SEEK_TO_NEXT)
+                        .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                        .add(Player.COMMAND_SEEK_TO_NEXT_WINDOW)
+                        .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                        .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                        .add(Player.COMMAND_SEEK_TO_PREVIOUS_WINDOW)
+                        .build();
+            }
+
+            @Override
+            public boolean isCommandAvailable(int command) {
+                return getAvailableCommands().contains(command);
+            }
+
+            @Override
+            public void play() {
+                AudioPlayer.this.resume();
+            }
+
+            @Override
+            public void pause() {
+                AudioPlayer.this.pause();
+            }
+
+            @Override
+            public void setPlayWhenReady(boolean playWhenReady) {
+                if (playWhenReady) {
+                    AudioPlayer.this.resume();
+                } else {
+                    AudioPlayer.this.pause();
+                }
+            }
+
+            @Override
+            public void seekToNext() {
+                AudioPlayer.this.next();
+            }
+
+            @Override
+            public void seekToNextMediaItem() {
+                AudioPlayer.this.next();
+            }
+
+            @Override
+            public void seekToNextWindow() {
+                AudioPlayer.this.next();
+            }
+
+            @Override
+            public void seekToPrevious() {
+                AudioPlayer.this.previous();
+            }
+
+            @Override
+            public void seekToPreviousMediaItem() {
+                AudioPlayer.this.previous();
+            }
+
+            @Override
+            public void seekToPreviousWindow() {
+                AudioPlayer.this.previous();
+            }
+        };
+        mediaSession = new MediaSession.Builder(context, sessionPlayer)
                 .setCallback(new MediaSession.Callback() { /* 处理媒体按钮事件 */
                 })
                 .build();
@@ -69,16 +156,24 @@ public class AudioPlayer {
                 switch (state) {
                     case Player.STATE_READY:
                         Log.i(TAG, "onPlaybackStateChanged  Player.STATE_READY: currentIndex = " + currentIndex + " isPressBut = "+isPressBut);
+                        consecutiveFailures = 0;
+                        isPlaying = true;
                         updateNotification();
                         break;
                    case Player.STATE_ENDED:
                         Log.i(TAG, "onPlaybackStateChanged  Player.STATE_ENDED: currentIndex = " + currentIndex + " isPressBut = "+isPressBut);
-                        if (!isPressBut){
-                            nextStep();
-                        }
-                       isPressBut = false;
+                        isPlaying = false;
+                        isPressBut = false;
+                        nextStep();
                         break;
                 }
+            }
+
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                Log.e(TAG, "onPlayerError: currentIndex = " + currentIndex + ", error = " + error);
+                isPlaying = false;
+                handlePlaybackFailure();
             }
         });
     }
@@ -88,18 +183,54 @@ public class AudioPlayer {
     // 真正执行播放的逻辑
     private void playTrack(String audioUrl) {
         Log.i(TAG, "playTrack: audioUrl=>" + audioUrl);
-        if (null != player){
+        if (null != player) {
             try {
-                MediaItem mediaItem = MediaItem.fromUri(Uri.parse(audioUrl));
+                String title = getTitleForIndex(currentIndex);
+                MediaMetadata metadata = new MediaMetadata.Builder()
+                        .setTitle(title)
+                        .build();
+                MediaItem mediaItem = new MediaItem.Builder()
+                        .setUri(Uri.parse(audioUrl))
+                        .setMediaMetadata(metadata)
+                        .build();
                 player.setMediaItem(mediaItem);
                 player.prepare();
                 player.seekTo(0); // 强制重置初始位置
                 player.play();
                 isPlaying = true;
-            }catch (Exception e){
+                notifyPlaybackStateChanged();
+            } catch (Exception e) {
                 Log.e(TAG, "playTrack: Exception e=>" + e);
+                isPlaying = false;
+                handlePlaybackFailure();
             }
         }
+    }
+
+    // 播放失败（加载/解码出错）时自动播放下一曲，全部失败则停止，避免无限快速切歌
+    private void handlePlaybackFailure() {
+        int size = playlist.size();
+        if (size == 0 || null == player) {
+            isPlaying = false;
+            notifyPlaybackStateChanged();
+            return;
+        }
+        consecutiveFailures++;
+        Log.w(TAG, "handlePlaybackFailure: consecutiveFailures = " + consecutiveFailures + "/" + size);
+        if (consecutiveFailures >= size) {
+            Log.e(TAG, "handlePlaybackFailure: all tracks failed, stop");
+            consecutiveFailures = 0;
+            isPlaying = false;
+            try {
+                player.stop();
+            } catch (Exception e) {
+                Log.e(TAG, "handlePlaybackFailure: stop error => " + e);
+            }
+            notifyPlaybackStateChanged();
+            return;
+        }
+        currentIndex = (currentIndex + 1) % size;
+        playTrack(playlist.get(currentIndex));
     }
 
     // 根据模式前进或后退索引
@@ -108,6 +239,15 @@ public class AudioPlayer {
         if (size == 0) return;
         switch (playMode) {
             case NORMAL:
+                if (forward) {
+                    if (currentIndex + 1 < size) {
+                        currentIndex = currentIndex + 1;
+                    }
+                } else {
+                    if (currentIndex > 0) {
+                        currentIndex = currentIndex - 1;
+                    }
+                }
                 break;
             case LOOP:
                 if (forward) {
@@ -129,9 +269,10 @@ public class AudioPlayer {
     // 控制播放
     public void play(int index) {
         Log.i(TAG, "AudioPlayer play index: "+index+" playlist.size():"+playlist.size());
-        if (player != null) {
+        if (player != null && !playlist.isEmpty()) {
             if (index < playlist.size()) {
                 isPressBut = true;
+                consecutiveFailures = 0;
                 currentIndex = index < 0 ? 0 : index;
                 playTrack(playlist.get(currentIndex));
             }
@@ -143,18 +284,19 @@ public class AudioPlayer {
             player.pause();
             isPressBut = true;
             //   abandonAudioFocus(); // 释放音频焦点
-            //  updateNotification();
             isPlaying = false;
+            notifyPlaybackStateChanged();
         }
     }
 
     public void stop() {
         if (player != null) {
             isPressBut = true;
+            consecutiveFailures = 0;
             player.stop();
             //  abandonAudioFocus();
-            //  updateNotification();
             isPlaying = false;
+            notifyPlaybackStateChanged();
         }
     }
 
@@ -188,43 +330,76 @@ public class AudioPlayer {
             playlist.addAll(list);
         }
     }
+
+    public void updateSong(int idx, String url) {
+        if (null != playlist && idx >= 0 && idx < playlist.size() && null != url && !url.isEmpty()) {
+            playlist.set(idx, url);
+        }
+    }
     public void delSong(int idx){
         if(null != playlist){
             playlist.remove(idx);
+            if (playlist.isEmpty()) {
+                currentIndex = -1;
+            } else if (idx < currentIndex) {
+                currentIndex--;
+            } else if (currentIndex >= playlist.size()) {
+                currentIndex = playlist.size() - 1;
+            }
         }
     }
     public void setPlaylist(ArrayList<String> list) {
         if (!list.isEmpty() && null != playlist){
+            if (playlist.equals(list)) {
+                Log.i(TAG, "setPlaylist: playlist unchanged, keep current state");
+                return;
+            }
             playlist.clear();
             playlist.addAll(list);
             Log.i(TAG, "setPlaylist: playlist => "+ Arrays.toString(playlist.toArray()));
             currentIndex = 0;
+            consecutiveFailures = 0;
         }
     }
     public void clearPlaylist() {
         if (null != playlist){
             playlist.clear();
             currentIndex = -1;
+            consecutiveFailures = 0;
+            notifyPlaybackStateChanged();
         }
     }
 
 
     public void next() {
         Log.i(TAG, "next begin currentIndex" + currentIndex);
-        nextStep();
+        if (null == player || playlist.isEmpty()) return;
+        consecutiveFailures = 0;
+        currentIndex = (currentIndex + 1) % playlist.size();
+        playTrack(playlist.get(currentIndex));
         Log.i(TAG, "next end currentIndex" + currentIndex);
     }
 
     private void nextStep(){
-        player.seekTo(0); // 强制重置初始位置
+        if (null == player || playlist.isEmpty()) return;
+        if (playMode == PlayMode.NORMAL && currentIndex + 1 >= playlist.size()) {
+            isPlaying = false;
+            notifyPlaybackStateChanged();
+            return;
+        }
         advanceIndex(true);
+        if (currentIndex < 0 || currentIndex >= playlist.size()) {
+            currentIndex = 0;
+        }
         playTrack(playlist.get(currentIndex));
     }
 
     public void previous() {
+        if (null == player || playlist.isEmpty()) return;
         isPressBut = true;
-        player.seekTo(0); // 强制重置初始位置
-        advanceIndex(false);
+        consecutiveFailures = 0;
+        int size = playlist.size();
+        currentIndex = currentIndex <= 0 ? size - 1 : currentIndex - 1;
         playTrack(playlist.get(currentIndex));
     }
 
@@ -234,7 +409,15 @@ public class AudioPlayer {
 
     public void resume() {
         isPressBut = true;
-        player.play();
+        if (null != player) {
+            if (player.getPlaybackState() == Player.STATE_IDLE && hasTrack()) {
+                playTrack(playlist.get(currentIndex));
+                return;
+            }
+            player.play();
+            isPlaying = true;
+            notifyPlaybackStateChanged();
+        }
     }
 
     public void seek(long pos) {
@@ -284,6 +467,34 @@ public class AudioPlayer {
         return isPlaying;
     }
 
+    public boolean hasTrack() {
+        return currentIndex >= 0 && currentIndex < playlist.size();
+    }
 
+    public MediaSession getMediaSession() {
+        return mediaSession;
+    }
+
+    public String getCurrentTitle() {
+        if (!hasTrack()) return "";
+        return getTitleForIndex(currentIndex);
+    }
+
+    private String getTitleForIndex(int index) {
+        if (index < 0 || index >= playlist.size()) return "";
+        String url = playlist.get(index);
+        try {
+            String s = url;
+            int queryIndex = s.indexOf('?');
+            if (queryIndex >= 0) s = s.substring(0, queryIndex);
+            int slashIndex = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+            if (slashIndex >= 0) s = s.substring(slashIndex + 1);
+            int dotIndex = s.lastIndexOf('.');
+            if (dotIndex > 0) s = s.substring(0, dotIndex);
+            return Uri.decode(s);
+        } catch (Exception e) {
+            return url;
+        }
+    }
 
 }

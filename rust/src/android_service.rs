@@ -162,7 +162,8 @@ impl Player {
                     }
                     PlayerCommand::Seek(t) => {
                         if let Some(s) = &mut sink {
-                            let offset = total_duration.read().unwrap().mul_f64(t);
+                            //  Dart 端传入毫秒，直接用 from_millis 计算偏移
+                            let offset = TDuration::from_millis(t as u64);
                          //   println!("seek input t:{:#?},  offset:{:#?}", t, offset);
                             s.try_seek(offset).unwrap();
                         }

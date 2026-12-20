@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -14,20 +15,47 @@ class PlayUtils {
   // 控制是否使用android库
   static bool isChange = true;
 
+  static bool _positionStreamStarted = false;
+  static Timer? _positionTimer;
+
+  static bool get _usePullMode => Platform.isAndroid && isChange;
+
   static Future<dynamic> hget(String url) async {
     return jsonDecode(await Utils.get(url));
   }
 
+  /// 启动播放进度推送。
+  /// - Android：原生播放器只能轮询，使用定时器定时拉取。
+  /// - 桌面端：Rust 端内置定时推送，这里只需订阅一次，避免每 500ms
+  ///   重复创建 StreamSink 造成的不必要开销。
+  static void startPositionFeed({required AsyncValueChanged onPosition}) {
+    if (_usePullMode) {
+      _positionTimer ??= Timer.periodic(Duration(milliseconds: 500), (_) async {
+        await getPosition(callback: (v) async {
+          if (null != v && v.toString().isNotEmpty) {
+            await onPosition(v);
+          }
+        });
+      });
+    } else if (!_positionStreamStarted) {
+      _positionStreamStarted = true;
+      getPos().listen((v) async {
+        if (null != v && v.toString().isNotEmpty) {
+          await onPosition(v);
+        }
+      });
+    }
+  }
+
   static Future<dynamic> getPosition({AsyncValueChanged? callback}) async {
-    if (Platform.isAndroid && isChange) {
+    if (_usePullMode) {
       return await InteractUtil.instance
           .androidExe("GetCurrentInfo", []).then((v) async {
         await callback?.call(v);
       });
     } else {
-      return await getPos().listen((v) async {
-        await callback?.call(v);
-      });
+      // 桌面端进度由 Rust 主动推送，不需要再次创建订阅
+      return null;
     }
   }
 
@@ -86,6 +114,15 @@ class PlayUtils {
     }
   }
 
+  static Future<dynamic> updateSong(
+      {required int idx, required String url}) async {
+    if (Platform.isAndroid && isChange) {
+      return await InteractUtil.instance.androidExe("UpdateSong", [idx, url]);
+    } else {
+      return null;
+    }
+  }
+
   static Future<dynamic> removeSong(int idx) async {
     if (Platform.isAndroid && isChange) {
       return await InteractUtil.instance.androidExe("DelSong", [idx]);
@@ -138,11 +175,12 @@ class PlayUtils {
   }
 
   static Future<dynamic> toSeek(
-      {required int tm, AsyncValueChanged? callback}) async {
+      {required double tm, AsyncValueChanged? callback}) async {
     if (Platform.isAndroid && isChange) {
       return await InteractUtil.instance.androidExe("Seek", [tm]);
     } else {
-      return await seek(tm: tm.toDouble()).listen((v) async {
+      print("toSeek :$tm");
+      return await seek(tm: tm).listen((v) async {
         await callback?.call(v);
       });
     }
@@ -151,7 +189,7 @@ class PlayUtils {
   static Future<dynamic> toSpeed(
       {required double s, AsyncValueChanged? callback}) async {
     if (Platform.isAndroid && isChange) {
-      return await InteractUtil.instance.androidExe("Speed", []);
+      return await InteractUtil.instance.androidExe("Speed", [s]);
     } else {
       return await setSpeed(v: s).listen((v) async {
         await callback?.call(v);
@@ -162,7 +200,7 @@ class PlayUtils {
   static Future<dynamic> toVolume(
       {required double s, AsyncValueChanged? callback}) async {
     if (Platform.isAndroid && isChange) {
-      return await InteractUtil.instance.androidExe("Volume", []);
+      return await InteractUtil.instance.androidExe("Volume", [s]);
     } else {
       return await setVolume(v: s).listen((v) async {
         await callback?.call(v);

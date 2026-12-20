@@ -43,6 +43,8 @@ class _PlayerState extends State<Player>
 
   bool isPlaying = false;
 
+  bool _isSeeking = false;
+
   IconData playIcon = Icons.play_arrow;
 
   Duration? totalTime = null;
@@ -53,9 +55,11 @@ class _PlayerState extends State<Player>
 
   double playSpeed = 1.0;
 
-  LyrWidget lyrWidget = LyrWidget();
+  final GlobalKey<LyrWidgetState> _lyrKey = GlobalKey<LyrWidgetState>();
 
   NetworkImage? imgWidgets = null;
+
+  late final Widget _blurBackground;
 
   List<Map<String, dynamic>> labels = [
     {'label': 'x4', 'value': 4.0},
@@ -70,19 +74,17 @@ class _PlayerState extends State<Player>
   @override
   void initState() {
     crrentModleIcon = modleIcon[0];
+    _blurBackground = _buildBlurBackground();
     setTimer();
     setCurrentPlayState();
     super.initState();
     playStatus.callBack = setTimer;
-    print("_PlayerState songList:${songList.proPlaySongList}");
     WidgetsBinding.instance.addObserver(this);
   }
 
   Future<dynamic> setCurrentPlayState() async {
     isPlaying = playStatus.isPlaying;
     idx = playStatus.currentIndex;
-    print(
-        "setCurrentPlayState idx:$idx, playStatus.currentIndex:${playStatus.currentIndex} ,songList.proPlaySongList.length:${songList.proPlaySongList.length}");
     if (songList.proPlaySongList.isNotEmpty &&
         idx > -1 &&
         idx < songList.proPlaySongList.length) {
@@ -91,14 +93,16 @@ class _PlayerState extends State<Player>
           ? NetworkImage(current_song?.imgItems?.first['img'])
           : null;
 
-      currentPross = playStatus.pross;
+      if (!_isSeeking) {
+        currentPross = playStatus.pross;
+        playTime = playStatus.playTime;
+      }
       playSpeed = playStatus.playSpeed;
-      playTime = playStatus.playTime;
       mode_click = playStatus.playModeIndex;
       crrentModleIcon = modleIcon[mode_click];
       totalTime = playStatus.playTotalTime;
       playIcon = isPlaying ? Icons.pause : Icons.play_arrow;
-      await lyrWidget.update();
+      _lyrKey.currentState?.update();
     }
   }
 
@@ -128,7 +132,6 @@ class _PlayerState extends State<Player>
   }
 
   void setTimer() {
-    print("setTimer current_song:${current_song?.title}");
     if (mounted) {
       setCurrentPlayState();
       setState(() {});
@@ -148,7 +151,7 @@ class _PlayerState extends State<Player>
         body: Stack(
           children: [
             // 背景模糊化
-            _buildBlurBackground(),
+            _blurBackground,
             // 主内容
             Column(
               // mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -190,7 +193,7 @@ class _PlayerState extends State<Player>
                 Expanded(
                   flex: 4,
                   child: Container(
-                    child: lyrWidget,
+                    child: LyrWidget(key: _lyrKey),
                   ),
                 ),
 
@@ -204,25 +207,58 @@ class _PlayerState extends State<Player>
                           Slider(
                             // overlayColor: WidgetStatePropertyAll(Colors.blueAccent),
                             thumbColor: Colors.blueAccent,
-                            value: currentPross,
+                            value: currentPross.clamp(0.0, 1.0),
                             min: 0.0,
                             max: 1.0,
+                            onChangeStart: (value) {
+                              _isSeeking = true;
+                              setState(() {
+                                currentPross = value;
+                                if (null != totalTime) {
+                                  playTime = Duration(
+                                      milliseconds: (value *
+                                              totalTime!.inMilliseconds)
+                                          .round());
+                                }
+                              });
+                            },
                             onChangeEnd: (value) async {
-                              if (null != current_song!.lyrics &&
-                                  current_song!.lyrics!.isNotEmpty) {
-                                await lyrWidget.update();
+                              final totalMs = totalTime?.inMilliseconds ?? 0;
+                              final targetMs = (value * totalMs).round();
+                              setState(() {
+                                currentPross = value;
+                                if (totalMs > 0) {
+                                  playTime = Duration(milliseconds: targetMs);
+                                }
+                              });
+                              playStatus.pross = value;
+                              try {
+                                if (totalMs > 0) {
+                                  playStatus.playTime =
+                                      Duration(milliseconds: targetMs);
+                                  await PlayUtils.toSeek(
+                                      tm: targetMs.toDouble());
+                                }
+                              } finally {
+                                _isSeeking = false;
+                                if (null != current_song?.lyrics &&
+                                    current_song!.lyrics!.isNotEmpty) {
+                                  _lyrKey.currentState?.update();
+                                }
+                                if (mounted) setState(() {});
                               }
-                              print("current_pross :$value");
                             },
                             onChanged: (value) async {
-                              currentPross = value;
-                              if (null != totalTime) {
-                                await PlayUtils.toSeek(
-                                    tm: (currentPross *
-                                            totalTime!.inMilliseconds)
-                                        .toInt());
-                              }
-                              setState(() {});
+                              _isSeeking = true;
+                              setState(() {
+                                currentPross = value;
+                                if (null != totalTime) {
+                                  playTime = Duration(
+                                      milliseconds: (value *
+                                              totalTime!.inMilliseconds)
+                                          .round());
+                                }
+                              });
                               // 实现进度调整
                             },
                           ),
@@ -307,10 +343,8 @@ class _PlayerState extends State<Player>
                                   playIcon = Icons.pause;
                                   await PlayUtils.toPlay(idx: idx);
                                   if (null != totalTime) {
-                                    await PlayUtils.toSeek(
-                                        tm: (currentPross *
-                                                totalTime!.inMilliseconds)
-                                            .toInt());
+                                    await PlayUtils.toSeek(tm: currentPross *
+                                        totalTime!.inMilliseconds );
                                   }
                                   await PlayUtils.toSpeed(s: playSpeed);
                                   setTimer();

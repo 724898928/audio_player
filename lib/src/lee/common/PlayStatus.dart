@@ -1,7 +1,5 @@
-import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:math';
 import 'package:audio_player/src/lee/common/Utils.dart';
 import 'package:audio_player/src/lee/model/Song.dart';
 import 'package:audio_player/src/lee/model/SongList.dart';
@@ -14,7 +12,6 @@ class PlayStatus {
   static final PlayStatus _instance = PlayStatus._init();
   factory PlayStatus() => _instance;
   static Songlist songList = Songlist.getInstance();
-  static late Timer _timer;
 
   bool isPlaying = false;
   ProSong? current_song;
@@ -31,30 +28,39 @@ class PlayStatus {
   String? currentlrcUrl = null;
 
   VoidCallback? callBack;
+
+  int _songInfoIndex = -1;
+  int _lyricLoadToken = 0;
+
+  static bool _positionFeedStarted = false;
+
   static PlayStatus getInstance() {
-    _timer = Timer.periodic(Duration(milliseconds: 500), (timer) async {
-      // 每 500 毫秒执行一次
-      await PlayUtils.getPosition(callback: (v) async {
-        // 处理返回的数据
-        print("playerThreadRun  msg1:$v");
+    if (!_positionFeedStarted) {
+      _positionFeedStarted = true;
+      // Android 使用定时轮询；桌面端 Rust 主动推送，订阅一次即可
+      PlayUtils.startPositionFeed(onPosition: (v) async {
         if (null != v && v.toString().isNotEmpty) {
           var dat = jsonDecode(v);
+          final rawPos = dat['pos'].toInt();
+          final speed = dat['speed'].toDouble();
+          // rodio 的 get_pos() 返回壁钟时间，需乘以 speed 才能得到源时间轴位置
+          final sourcePos = (speed > 0 ? rawPos * speed : rawPos).toInt();
           _instance.isPlaying = dat['playing'];
-          _instance.playTime = Duration(milliseconds: dat['pos'].toInt());
+          _instance.playTime = Duration(milliseconds: sourcePos);
           _instance.playTotalTime = Duration(milliseconds: dat['len'].toInt());
-          _instance.playSpeed = dat['speed'].toDouble();
-          //   _instance.volume = dat['vol'].toDouble();
+          _instance.playSpeed = speed;
           await _instance.updateCurrentInfo(dat['idx'].toInt());
           _instance.playModeIndex = dat['mode'].toInt();
-          // _instance.currentlrcUrl = dat['lrcUrl'];
-          var temp = dat['pos'].toDouble() / dat['len'].toDouble();
-          _instance.pross = temp < 1.0 ? temp : 1.0;
+          // len 为 0（尚未开始/加载失败）时进度保持 0，避免 Infinity 导致进度条跳到 100%
+          var lenMs = dat['len'].toDouble();
+          var temp = lenMs > 0 ? sourcePos / lenMs : 0.0;
+          _instance.pross = (temp < 1.0 ? temp : 1.0).clamp(0.0, 1.0);
           if (null != _instance.callBack) {
             _instance.callBack?.call();
           }
         }
       });
-    });
+    }
     return _instance;
   }
 
@@ -71,24 +77,49 @@ class PlayStatus {
   }
 
   Future<void> clearLyrics() async{
+    _lyricLoadToken++;
+    _songInfoIndex = -1;
     this.lyrics = null;
+    this.currentlrcUrl = null;
   }
 
   Future<dynamic> updateCurrentInfo(int index) async {
-    // 当切换下首个歌曲时，清空歌词,并重新加载歌词
-    print("updateIdxLyc currentIndex:$currentIndex, index:$index");
-    if ((this.currentIndex != index || null == this.lyrics) && index != -1) {
-      current_song = songList.proPlaySongList[index];
-      var lyr = current_song?.lyrics;
-      if (null != lyr && lyr.isNotEmpty && lyr.first.isNotEmpty) {
-        this.currentlrcUrl = lyr.first;
-        var res = await Utils.get(this.currentlrcUrl!);
-        this.lyrics = LyricParser.parse(res);
-      } else {
-        this.lyrics = null;
-        this.currentlrcUrl = null;
-      }
-      this.currentIndex = index;
+    if (index < 0 || index >= songList.proPlaySongList.length) return;
+    final song = songList.proPlaySongList[index];
+    if (_songInfoIndex == index && identical(current_song, song)) return;
+    _songInfoIndex = index;
+    this.currentIndex = index;
+    current_song = song;
+    final token = ++_lyricLoadToken;
+    final lyr = song.lyrics;
+    String? lrcUrl;
+    if (lyr != null &&
+        lyr.isNotEmpty &&
+        lyr.first != null &&
+        lyr.first.toString().isNotEmpty) {
+      lrcUrl = lyr.first.toString();
+    }
+    if (lrcUrl != null) {
+      this.currentlrcUrl = lrcUrl;
+      this.lyrics = null;
+      _loadLyrics(lrcUrl, token);
+    } else {
+      this.currentlrcUrl = null;
+      this.lyrics = null;
+    }
+  }
+
+  Future<void> _loadLyrics(String url, int token) async {
+    try {
+      final res = await Utils.getRaw(url);
+      if (token != _lyricLoadToken) return;
+      this.lyrics = LyricParser.parse(res ?? '');
+    } catch (e) {
+      if (token != _lyricLoadToken) return;
+      this.lyrics = null;
+    }
+    if (token == _lyricLoadToken) {
+      callBack?.call();
     }
   }
 

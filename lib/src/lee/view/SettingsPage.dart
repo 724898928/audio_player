@@ -14,6 +14,7 @@ import 'PayView.dart';
 import '../model/Song.dart';
 import '../model/SongList.dart';
 import 'package:carousel_slider/carousel_slider.dart';
+import 'package:path/path.dart' as p;
 
 class SettingsWidget extends StatefulWidget {
   const SettingsWidget({super.key});
@@ -48,6 +49,7 @@ class _SettingsWidgetState extends State<SettingsWidget> {
         "view": SongsListView(),
       },
       {"icon": Icons.music_note, "label": "添加本地", "view": SongsListView()},
+      {"icon": Icons.folder_open, "label": "添加文件夹", "view": SongsListView()},
       {"icon": Icons.info, "label": "说明", "view": WarnInfo()},
       {"icon": Icons.copyright, "label": "版权", "view": RightInfo()},
     ];
@@ -68,6 +70,9 @@ class _SettingsWidgetState extends State<SettingsWidget> {
           await _scanLocalSongs();
           break;
         case 3:
+          await _scanFolderSongs();
+          break;
+        case 4:
           break;
       }
       setState(() {});
@@ -161,9 +166,12 @@ class _SettingsWidgetState extends State<SettingsWidget> {
                   border: Border.all(color: Colors.blueAccent),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: iconsBut(event),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: iconsBut(event),
+                  ),
                 ),
               ),
             ),
@@ -179,10 +187,107 @@ class _SettingsWidgetState extends State<SettingsWidget> {
     );
   }
 
+  static const Set<String> _audioExtensions = {
+    'mp3',
+    'wav',
+    'ogg',
+    'm4a',
+    'aac',
+    'flac',
+    'ape',
+    'wma',
+    'mid',
+    'midi'
+  };
+
+  void _showMessage(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(msg),
+      duration: const Duration(seconds: 2),
+    ));
+  }
+
+  ProSong _buildLocalSong(String filePath, {String? title}) {
+    return ProSong(
+      id: null,
+      title: title ?? p.basenameWithoutExtension(filePath),
+      artist: 'Unknown',
+      album: 'Unknown',
+      imgItems: null,
+      year: 'Unknown Year',
+      track: 'Unknown Track',
+      genre: 'Unknown Genre',
+      lyrics: null,
+      url: filePath,
+    );
+  }
+
+  Future<void> _scanFolderSongs() async {
+    String? path;
+    try {
+      path = await FilePicker.platform.getDirectoryPath(dialogTitle: '选择音乐文件夹');
+    } catch (e) {
+      print("getDirectoryPath error: $e");
+      _showMessage("无法打开文件夹选择器");
+      return;
+    }
+    if (path == null || path.isEmpty) return;
+    final dir = Directory(path);
+    final files = <File>[];
+    try {
+      if (!await dir.exists()) {
+        _showMessage("文件夹不存在: $path");
+        return;
+      }
+      await for (final entity in dir.list(recursive: true, followLinks: false)) {
+        if (entity is! File) continue;
+        final ext = p.extension(entity.path).toLowerCase().replaceFirst('.', '');
+        if (_audioExtensions.contains(ext)) {
+          files.add(entity);
+        }
+      }
+    } catch (e) {
+      print("scan folder error: $e");
+      _showMessage("无法读取文件夹: $path");
+      return;
+    }
+    files.sort(
+        (a, b) => a.path.toLowerCase().compareTo(b.path.toLowerCase()));
+    if (files.isEmpty) {
+      _showMessage("该文件夹下没有找到音频文件");
+      return;
+    }
+    final before = songs.proPlaySongList.length;
+    for (final file in files) {
+      try {
+        final fileMetadataRaw =
+            await PlayUtils.songMetadata(filePath: file.path);
+        if (fileMetadataRaw.isNotEmpty) {
+          final metaJson = jsonDecode(fileMetadataRaw.trim());
+          if (metaJson is Map<String, dynamic>) {
+            songs.add(ProSong.fromJson(metaJson, path: file.path));
+            continue;
+          }
+        }
+        songs.add(_buildLocalSong(file.path));
+      } catch (e) {
+        print("parse metadata failed: ${file.path} -> $e");
+        songs.add(_buildLocalSong(file.path));
+      }
+    }
+    final added = songs.proPlaySongList.length - before;
+    currentWidget = await getlocalSongs(songs.proPlaySongList);
+    if (mounted) {
+      setState(() {});
+      _showMessage("已从文件夹添加 $added 首歌曲");
+    }
+  }
+
   Future<void> _scanLocalSongs() async {
     var allowedExtensions = null;
     if (!Platform.isAndroid) {
-      allowedExtensions = ['mp3', 'wav', 'ogg', 'm4a', 'acc', 'midi'];
+      allowedExtensions = ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'ape', 'midi'];
     }
     FilePickerResult? result = await FilePicker.platform.pickFiles(
         allowMultiple: true,
@@ -233,7 +338,9 @@ class _SettingsWidgetState extends State<SettingsWidget> {
   List<Widget> iconsBut(AsyncValueChanged event) {
     return features.asMap().entries.map(
       (feature) {
-        return GestureDetector(
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          child: GestureDetector(
           child: Container(
             decoration: BoxDecoration(
                 color: Colors.blue, borderRadius: BorderRadius.circular(10)),
@@ -245,6 +352,7 @@ class _SettingsWidgetState extends State<SettingsWidget> {
           onTap: () async {
             await event.call(feature.key);
           },
+        ),
         );
       },
     ).toList();

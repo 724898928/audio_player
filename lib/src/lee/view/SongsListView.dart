@@ -41,7 +41,10 @@ class _SongsListViewState extends State<SongsListView> {
                 onPressed: () async {
                   // int id = songs.add(pSongs[idx]);
                   //  PlayStatus.getInstance().newPlayIdx = idx;
-                  await PlayUtils.toPlay(idx: idx);
+                  final realIdx = Songlist.getInstance()
+                      .proPlaySongList
+                      .indexOf(songs[idx]);
+                  await PlayUtils.toPlay(idx: realIdx < 0 ? idx : realIdx);
                 },
                 child: Text(
                     '${songs[idx].title} - ${songs[idx].artist}'));

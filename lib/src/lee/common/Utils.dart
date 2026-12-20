@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:audio_player/src/lee/common/DatabaseHelper.dart';
 import 'package:audio_player/src/lee/common/PlayUtils.dart';
@@ -36,6 +37,66 @@ class Utils {
     } catch (e) {
       print(e);
     }
+  }
+
+  /// 获取原始响应文本（ResponseType.plain，不校验状态码）。
+  static Future<String?> getRaw(String url, {Map<String, String>? headers}) async {
+    try {
+      final response = await dio.get<String>(
+        url,
+        options: Options(
+          headers: headers,
+          responseType: ResponseType.plain,
+          validateStatus: (_) => true,
+        ),
+      );
+      return response.data;
+    } catch (e) {
+      print("getRaw error: $url -> $e");
+      return null;
+    }
+  }
+
+  /// GET 并解析 JSON 对象，失败返回 null。
+  static Future<Map<String, dynamic>?> getJson(String url,
+      {Map<String, String>? headers}) async {
+    final raw = await getRaw(url, headers: headers);
+    if (raw == null) return null;
+    try {
+      final value = jsonDecode(raw);
+      return value is Map<String, dynamic> ? value : null;
+    } catch (e) {
+      print("getJson decode error: $url -> $e");
+      return null;
+    }
+  }
+
+  /// 手动跟踪 302/301 重定向链路，返回最终可达 URL（不放行跟临时跳转）。
+  /// 用于网易云等"外链需重定向"的播放地址。
+  static Future<String?> resolveRedirect(String url,
+      {Map<String, String>? headers}) async {
+    var current = url;
+    for (var i = 0; i < 12; i++) {
+      try {
+        final response = await dio.get(
+          current,
+          options: Options(
+            headers: headers,
+            followRedirects: false,
+            validateStatus: (_) => true,
+          ),
+        );
+        final location = response.headers.value('location');
+        if (location == null || location.isEmpty) return current;
+        current = location.startsWith('http')
+            ? location
+            : Uri.parse(current).resolve(location).toString();
+      } catch (e) {
+        print("resolveRedirect error: $current -> $e");
+        return null;
+      }
+    }
+    return current;
   }
 
   static Future<dynamic> download(String? url, String? path, String fileName,

@@ -37,6 +37,15 @@ class Kuwo implements BasePlatform {
   @override
   String get platformName => '酷我音乐';
 
+  static String? _cleanText(String? value) {
+    if (value == null) return null;
+    final text = value
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&amp;', '&')
+        .trim();
+    return text.isEmpty ? null : text;
+  }
+
   @override
   Future<List<SearchSong>> doGetSongs(String songName, int pageNo, int pageSize) async {
     final url = "http://search.kuwo.cn/r.s?all=${Uri.encodeComponent(songName)}"
@@ -45,7 +54,12 @@ class Kuwo implements BasePlatform {
     final List<SearchSong> results = [];
     if (body == null) return results;
     try {
-      final json = jsonDecode(body);
+      dynamic json;
+      try {
+        json = jsonDecode(body);
+      } on FormatException {
+        json = jsonDecode(body.replaceAll("'", '"'));
+      }
       final abslist = json['abslist'];
       if (abslist is! List) return results;
       for (final item in abslist) {
@@ -53,10 +67,10 @@ class Kuwo implements BasePlatform {
         if (m == null) continue;
         final rid = (m['MUSICRID'] ?? m['musicrid'])?.toString();
         if (rid == null || rid.isEmpty) continue;
-        final name = (m['SONGNAME'] ?? m['songname'])?.toString();
+        final name = _cleanText((m['SONGNAME'] ?? m['songname'])?.toString());
         if (name == null || name.isEmpty) continue;
-        final artist = (m['ARTIST'] ?? m['artist'])?.toString();
-        final album = (m['ALBUM'] ?? m['album'])?.toString();
+        final artist = _cleanText((m['ARTIST'] ?? m['artist'])?.toString());
+        final album = _cleanText((m['ALBUM'] ?? m['album'])?.toString());
         final pic = (m['web_albumpic_short'] ?? m['albumpic'] ?? m['pic'])?.toString();
         results.add(SearchSong(
           selected: false,
@@ -102,12 +116,39 @@ class Kuwo implements BasePlatform {
 
   @override
   Future<String?> getLyric(SearchSong song) async {
-    if (song.rid == null || song.rid!.isEmpty) return null;
+    final rid = song.id ?? song.rid?.replaceAll('MUSIC_', '');
+    if (rid == null || rid.isEmpty) return null;
     final url =
-        "http://m.kuwo.cn/newh5/singles/songinfo/lrc?musicId=${song.rid!.replaceAll('MUSIC_', '')}";
-    final body = await Utils.getRaw(url, headers: _headers);
-    if (body == null) return null;
-    return body.contains(RegExp(r'\[\d+:\d+')) ? body : null;
+        "https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=$rid&httpsStatus=1";
+    final json = await Utils.getJson(url, headers: {
+      'User-Agent':
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1',
+      'Referer': 'https://m.kuwo.cn/',
+      'Accept': 'application/json, text/plain, */*',
+    });
+    final data = json?['data'];
+    final lrclist = data is Map ? data['lrclist'] : null;
+    if (lrclist is! List || lrclist.isEmpty) return null;
+    final lines = <String>[];
+    for (final item in lrclist) {
+      if (item is! Map) continue;
+      final seconds = double.tryParse(item['time']?.toString() ?? '');
+      final text = item['lineLyric']?.toString() ?? '';
+      if (seconds == null || text.trim().isEmpty) continue;
+      lines.add('[${_formatLrcTime(seconds)}]$text');
+    }
+    if (lines.isEmpty) return null;
+    return lines.join('\n');
+  }
+
+  static String _formatLrcTime(double seconds) {
+    final totalHundredths = (seconds * 100).round();
+    final minutes = totalHundredths ~/ 6000;
+    final secs = (totalHundredths % 6000) ~/ 100;
+    final hundredths = totalHundredths % 100;
+    return '${minutes.toString().padLeft(2, '0')}:'
+        '${secs.toString().padLeft(2, '0')}.'
+        '${hundredths.toString().padLeft(2, '0')}';
   }
 
   @override

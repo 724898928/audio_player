@@ -38,7 +38,7 @@ class Netease implements BasePlatform {
   @override
   Future<List<SearchSong>> doGetSongs(String songName, int pageNo, int pageSize) async {
     final offset = (pageNo - 1) * pageSize;
-    final url = "https://s.music.163.com/search/get/?src=lofter&type=1&filterDj=false"
+    final url = "https://music.163.com/api/search/get/web?src=lofter&type=1&filterDj=false"
         "&limit=$pageSize&offset=$offset&s=${Uri.encodeComponent(songName)}";
     final json = await Utils.getJson(url, headers: _headers);
     final List<SearchSong> results = [];

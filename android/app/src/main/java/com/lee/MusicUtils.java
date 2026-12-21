@@ -8,9 +8,13 @@ import androidx.annotation.RequiresApi;
 
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileInputStream;
+
 public class MusicUtils {
     private final static String TAG = MusicUtils.class.getSimpleName();
-    private final static String TRACK_SEPARATORS = "._-、．－＿。";
+    private final static String TRACK_SEPARATORS = "._-、．－＿。–—−﹣";
+    private final static String DASH_SEPARATORS = "-–—−－﹣";
 
     @RequiresApi(api = Build.VERSION_CODES.GINGERBREAD_MR1)
     public static String getSongMetadata(String filePath) {
@@ -22,27 +26,27 @@ public class MusicUtils {
         String track = null;
         String genre = null;
 
-        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        MediaMetadataRetriever retriever = null;
         try {
-            retriever.setDataSource(filePath);
-            title = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE));
-            artist = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST));
-            if (!isUsable(artist)) {
-                artist = cleanText(retriever.extractMetadata(
-                        MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST));
+            retriever = createRetriever(filePath);
+            if (retriever != null) {
+                title = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE));
+                artist = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST));
+                if (!isUsable(artist)) {
+                    artist = cleanText(retriever.extractMetadata(
+                            MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST));
+                }
+                album = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM));
+                year = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR));
+                track = normalizeTrack(cleanText(
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)));
+                genre = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE));
             }
-            album = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM));
-            year = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR));
-            track = normalizeTrack(cleanText(
-                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)));
-            genre = cleanText(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE));
         } catch (Exception e) {
             Log.w(TAG, "getSongMetadata failed for " + filePath, e);
         } finally {
-            try {
-                retriever.release();
-            } catch (Exception e) {
-                Log.w(TAG, "MediaMetadataRetriever release failed", e);
+            if (retriever != null) {
+                releaseRetriever(retriever);
             }
         }
 
@@ -95,6 +99,40 @@ public class MusicUtils {
         return text != null && !text.equalsIgnoreCase("unknown");
     }
 
+    private static void releaseRetriever(MediaMetadataRetriever retriever) {
+        try {
+            retriever.release();
+        } catch (Exception e) {
+            Log.w(TAG, "MediaMetadataRetriever release failed", e);
+        }
+    }
+
+    private static MediaMetadataRetriever createRetriever(String filePath) {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(filePath);
+            return retriever;
+        } catch (Exception pathError) {
+            Log.w(TAG, "setDataSource(path) failed for " + filePath, pathError);
+            releaseRetriever(retriever);
+        }
+
+        File file = filePath == null ? null : new File(filePath);
+        if (file == null || !file.isFile()) {
+            return null;
+        }
+
+        retriever = new MediaMetadataRetriever();
+        try (FileInputStream input = new FileInputStream(file)) {
+            retriever.setDataSource(input.getFD());
+            return retriever;
+        } catch (Exception fdError) {
+            Log.w(TAG, "setDataSource(fd) failed for " + filePath, fdError);
+            releaseRetriever(retriever);
+        }
+        return null;
+    }
+
     private static String stripTrackPrefix(String name) {
         int idx = 0;
         int digits = 0;
@@ -141,17 +179,59 @@ public class MusicUtils {
         return name;
     }
 
-    private static String[] splitArtistTitle(String name) {
-        String[] separators = {" - ", " – ", " — ", "－"};
-        for (String sep : separators) {
-            int pos = name.indexOf(sep);
-            if (pos > 0) {
-                String left = name.substring(0, pos).trim();
-                String right = name.substring(pos + sep.length()).trim();
-                if (!left.isEmpty() && !right.isEmpty()) {
-                    return new String[]{left, right};
-                }
+    private static boolean isAsciiAlpha(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
+    private static boolean isAsciiDigit(char c) {
+        return c >= '0' && c <= '9';
+    }
+
+    private static boolean isAsciiAlnum(char c) {
+        return isAsciiAlpha(c) || isAsciiDigit(c);
+    }
+
+    private static boolean looksLikeInternalAsciiHyphen(
+            String name, int pos, String left, String right) {
+        if (name.charAt(pos) != '-') {
+            return false;
+        }
+        if (pos == 0 || pos + 1 >= name.length()) {
+            return false;
+        }
+        char prev = name.charAt(pos - 1);
+        char next = name.charAt(pos + 1);
+        if (!isAsciiAlnum(prev) || !isAsciiAlnum(next)) {
+            return false;
+        }
+        if (left.length() == 1 && isAsciiAlpha(left.charAt(0))) {
+            return true;
+        }
+        int end = 0;
+        while (end < right.length()) {
+            char c = right.charAt(end);
+            if (Character.isWhitespace(c) || DASH_SEPARATORS.indexOf(c) >= 0) {
+                break;
             }
+            end++;
+        }
+        return end == 1 && isAsciiAlpha(right.charAt(0));
+    }
+
+    private static String[] splitArtistTitle(String name) {
+        for (int i = 1; i < name.length() - 1; i++) {
+            if (DASH_SEPARATORS.indexOf(name.charAt(i)) < 0) {
+                continue;
+            }
+            String left = name.substring(0, i).trim();
+            String right = name.substring(i + 1).trim();
+            if (left.isEmpty() || right.isEmpty()) {
+                continue;
+            }
+            if (looksLikeInternalAsciiHyphen(name, i, left, right)) {
+                continue;
+            }
+            return new String[]{left, right};
         }
         return null;
     }

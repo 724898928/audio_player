@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:audio_player/src/lee/common/LyricDownloader.dart';
+import 'package:audio_player/src/lee/common/MusicFileName.dart';
 import 'package:audio_player/src/lee/common/PlayStatus.dart';
 import 'package:audio_player/src/lee/common/PlayUtils.dart';
 import 'package:audio_player/src/lee/view/SongsListView.dart';
@@ -218,27 +220,7 @@ class _SettingsWidgetState extends State<SettingsWidget> {
   }
 
   ({String title, String artist}) _parseFileNameInfo(String filePath) {
-    final base = p.basenameWithoutExtension(filePath).trim();
-    if (base.isEmpty) return (title: 'Unknown', artist: 'Unknown');
-    var name = base
-        .replaceFirst(RegExp(r'^\d{1,3}(?!\d)(?:\s*[-._、．－＿。]\s*|\s+)'), '')
-        .trim();
-    if (name.isEmpty) name = base;
-    final patterns = [
-      RegExp(r'^(.+?)\s+[-–—]\s+(.+)$'),
-      RegExp(r'^(.+?)\s*－\s*(.+)$'),
-    ];
-    for (final pattern in patterns) {
-      final match = pattern.firstMatch(name);
-      if (match != null) {
-        final left = match.group(1)!.trim();
-        final right = match.group(2)!.trim();
-        if (left.isNotEmpty && right.isNotEmpty) {
-          return (title: right, artist: left);
-        }
-      }
-    }
-    return (title: name, artist: 'Unknown');
+    return parseMusicFileNameInfo(filePath);
   }
 
   ProSong _buildSongFromMetadata(
@@ -389,6 +371,7 @@ class _SettingsWidgetState extends State<SettingsWidget> {
     }
     final before = songs.proPlaySongList.length;
     var matchedLyrics = 0;
+    var autoLyrics = 0;
     for (final file in files) {
       ProSong song = _buildLocalSong(file.path);
       try {
@@ -410,20 +393,27 @@ class _SettingsWidgetState extends State<SettingsWidget> {
       }
       final existingIdx =
           songs.proPlaySongList.indexWhere((e) => e.url == file.path);
+      ProSong target = song;
       if (existingIdx >= 0) {
         await songs.updateMetadataForUrl(file.path, song);
         if (lyric != null) {
           await songs.updateLyricsForUrl(file.path, [lyric.path]);
         }
-        continue;
+        target = songs.proPlaySongList[existingIdx];
+      } else {
+        songs.add(song);
       }
-      songs.add(song);
+      if (lyric == null) {
+        autoLyrics++;
+        LyricDownloader.instance.enqueue(target);
+      }
     }
     final added = songs.proPlaySongList.length - before;
     currentWidget = await getlocalSongs(songs.proPlaySongList);
     if (mounted) {
       setState(() {});
-      _showMessage("已从文件夹添加 $added 首歌曲，匹配 $matchedLyrics 首歌词");
+      _showMessage(
+          "已从文件夹添加 $added 首歌曲，本地匹配 $matchedLyrics 首歌词，其余 $autoLyrics 首将自动从网络获取");
     }
   }
 
@@ -475,13 +465,18 @@ class _SettingsWidgetState extends State<SettingsWidget> {
         }
         final existingIdx =
             songs.proPlaySongList.indexWhere((e) => e.url == filePath);
+        ProSong target = song;
         if (existingIdx >= 0) {
           await songs.updateMetadataForUrl(filePath, song);
           if (lyric != null) {
             await songs.updateLyricsForUrl(filePath, [lyric.path]);
           }
+          target = songs.proPlaySongList[existingIdx];
         } else {
           songs.add(song);
+        }
+        if (lyric == null) {
+          LyricDownloader.instance.enqueue(target);
         }
         songList.add(filePath);
       }

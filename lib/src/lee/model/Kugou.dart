@@ -46,9 +46,10 @@ class Kugou implements BasePlatform {
         if (m == null) continue;
         final hash = m['hash']?.toString();
         if (hash == null || hash.isEmpty) continue;
-        final filename = m['filename']?.toString() ?? m['songname']?.toString() ?? '';
-        final artist = m['singername']?.toString();
-        final album = m['album_name']?.toString();
+        final songname = _cleanText(m['songname']?.toString());
+        final filename = _cleanText(m['filename']?.toString()) ?? songname ?? '';
+        final artist = _cleanText(m['singername']?.toString());
+        final album = _cleanText(m['album_name']?.toString());
         // 从 imgurl 或 trans_param.union_cover 取封面（替换 {size} 为 400）
         String? cover;
         final imgurl = m['imgurl']?.toString() ?? m['imgUrl']?.toString();
@@ -66,7 +67,7 @@ class Kugou implements BasePlatform {
           selected: false,
           id: hash,
           songId: hash,
-          name: filename.replaceAll('</em>', ''),
+          name: filename,
           singers: <Map<String, String>>[
             {'name': artist ?? '未知歌手'}
           ],
@@ -77,6 +78,7 @@ class Kugou implements BasePlatform {
               ? <Map<String, String>>[{'imgSizeType': '01', 'img': cover}]
               : null,
           hash: hash,
+          duration: int.tryParse(m['duration']?.toString() ?? ''),
         )..platform = this);
       }
     } catch (e) {
@@ -111,12 +113,51 @@ class Kugou implements BasePlatform {
 
   @override
   Future<String?> getLyric(SearchSong song) async {
-    if (song.hash == null || song.hash!.isEmpty) return null;
-    final url = "https://m.kugou.com/app/i/krc.php?cmd=100&typelrc=1"
-        "&keyword=${Uri.encodeComponent(song.name ?? '')}&hash=${song.hash}&timelength=0";
-    final body = await Utils.getRaw(url);
-    if (body == null) return null;
-    return body.contains(RegExp(r'\[\d+:\d+')) ? body : null;
+    final hash = song.hash;
+    if (hash == null || hash.isEmpty) return null;
+    final durationMs = (song.duration ?? 0) * 1000;
+    final keyword = _cleanText(song.name) ?? '';
+    final searchUrl = "https://krcs.kugou.com/search?ver=1&man=yes&client=mobi"
+        "&keyword=${Uri.encodeComponent(keyword)}&duration=$durationMs&hash=$hash";
+    final searchJson = await Utils.getJson(searchUrl);
+    final candidates = searchJson?['candidates'];
+    if (candidates is List) {
+      for (final item in candidates.take(5)) {
+        if (item is! Map) continue;
+        final id = item['id']?.toString();
+        final accesskey = item['accesskey']?.toString();
+        if (id == null ||
+            id.isEmpty ||
+            accesskey == null ||
+            accesskey.isEmpty) {
+          continue;
+        }
+        final downloadUrl = "https://lyrics.kugou.com/download?ver=1&client=pc"
+            "&id=$id&accesskey=$accesskey&fmt=lrc&charset=utf8";
+        final downloadJson = await Utils.getJson(downloadUrl);
+        final content = downloadJson?['content']?.toString();
+        if (content == null || content.isEmpty) continue;
+        try {
+          final text = utf8.decode(base64Decode(content), allowMalformed: true);
+          if (text.contains(RegExp(r'\[\d{1,3}:\d{2}'))) return text;
+        } catch (_) {}
+      }
+    }
+    final fallbackUrl = "https://m.kugou.com/app/i/krc.php?cmd=100&typelrc=1"
+        "&keyword=${Uri.encodeComponent(keyword)}&hash=$hash&timelength=$durationMs";
+    final fallback = await Utils.getRaw(fallbackUrl);
+    if (fallback == null) return null;
+    return fallback.contains(RegExp(r'\[\d{1,3}:\d{2}')) ? fallback : null;
+  }
+
+  static String? _cleanText(String? value) {
+    if (value == null) return null;
+    final text = value
+        .replaceAll(RegExp(r'<[^>]*>'), '')
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&amp;', '&')
+        .trim();
+    return text.isEmpty ? null : text;
   }
 
   @override

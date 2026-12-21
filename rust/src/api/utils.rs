@@ -68,6 +68,10 @@ fn clean_string(value: &str) -> Option<String> {
     Some(text.to_string())
 }
 
+fn is_dash(c: char) -> bool {
+    matches!(c, '-' | '–' | '—' | '−' | '－' | '﹣')
+}
+
 fn strip_track_prefix(name: &str) -> &str {
     let mut idx = 0usize;
     let mut digits = 0usize;
@@ -92,11 +96,11 @@ fn strip_track_prefix(name: &str) -> &str {
     }
     let had_space = rest_trimmed.len() != rest.len();
     let first = rest_trimmed.chars().next().unwrap();
-    let is_separator = matches!(first, '.' | '_' | '-' | '、' | '．' | '＿' | '－' | '。');
+    let is_separator = matches!(first, '.' | '_' | '、' | '．' | '＿' | '。') || is_dash(first);
     if is_separator {
         let after = &rest_trimmed[first.len_utf8()..];
         let after = after.trim_start_matches(|c: char| {
-            c.is_whitespace() || matches!(c, '.' | '_' | '-' | '、' | '．' | '＿' | '－' | '。')
+            c.is_whitespace() || matches!(c, '.' | '_' | '、' | '．' | '＿' | '。') || is_dash(c)
         });
         if !after.is_empty() {
             return after;
@@ -107,15 +111,47 @@ fn strip_track_prefix(name: &str) -> &str {
     name
 }
 
+fn looks_like_internal_ascii_hyphen(left: &str, right: &str) -> bool {
+    let mut left_chars = left.chars();
+    if let Some(ch) = left_chars.next() {
+        if ch.is_ascii_alphabetic() && left_chars.next().is_none() {
+            return true;
+        }
+    }
+    let next_token = right
+        .split(|c: char| c.is_whitespace() || is_dash(c))
+        .next()
+        .unwrap_or("");
+    let mut token_chars = next_token.chars();
+    if let Some(ch) = token_chars.next() {
+        return ch.is_ascii_alphabetic() && token_chars.next().is_none();
+    }
+    false
+}
+
 fn split_artist_title(name: &str) -> Option<(&str, &str)> {
-    for sep in [" - ", " – ", " — ", "－"] {
-        if let Some(pos) = name.find(sep) {
-            let left = name[..pos].trim();
-            let right = name[pos + sep.len()..].trim();
-            if !left.is_empty() && !right.is_empty() {
-                return Some((left, right));
+    for (idx, ch) in name.char_indices() {
+        if !is_dash(ch) {
+            continue;
+        }
+        let left = name[..idx].trim();
+        let right = name[idx + ch.len_utf8()..].trim();
+        if left.is_empty() || right.is_empty() {
+            continue;
+        }
+        if ch == '-' {
+            let prev = name[..idx].chars().next_back();
+            let next = name[idx + ch.len_utf8()..].chars().next();
+            if let (Some(prev), Some(next)) = (prev, next) {
+                if prev.is_ascii_alphanumeric()
+                    && next.is_ascii_alphanumeric()
+                    && looks_like_internal_ascii_hyphen(left, right)
+                {
+                    continue;
+                }
             }
         }
+        return Some((left, right));
     }
     None
 }
@@ -496,7 +532,45 @@ mod tests {
             parse_file_name("周杰伦－晴天"),
             (Some("周杰伦".to_string()), "晴天".to_string())
         );
+        assert_eq!(
+            parse_file_name("Tank-三国恋-电视剧《七剑下天山》主题曲"),
+            (
+                Some("Tank".to_string()),
+                "三国恋-电视剧《七剑下天山》主题曲".to_string()
+            )
+        );
+        assert_eq!(
+            parse_file_name("S.H.E-Super Star-《独自等待》电影插曲"),
+            (
+                Some("S.H.E".to_string()),
+                "Super Star-《独自等待》电影插曲".to_string()
+            )
+        );
+        assert_eq!(
+            parse_file_name("A-Lin - 歌名"),
+            (Some("A-Lin".to_string()), "歌名".to_string())
+        );
+        assert_eq!(
+            parse_file_name("A-Lin-歌名"),
+            (Some("A-Lin".to_string()), "歌名".to_string())
+        );
+        assert_eq!(
+            parse_file_name("Jay-Z-99 Problems"),
+            (Some("Jay-Z".to_string()), "99 Problems".to_string())
+        );
+        assert_eq!(
+            parse_file_name("01-Tank-三国恋"),
+            (Some("Tank".to_string()), "三国恋".to_string())
+        );
+        assert_eq!(
+            parse_file_name("The S#Arp - 눈물"),
+            (Some("The S#Arp".to_string()), "눈물".to_string())
+        );
         assert_eq!(parse_file_name("01、晴天"), (None, "晴天".to_string()));
+        assert_eq!(
+            parse_file_name("后来 (电视剧《真情》片尾曲)"),
+            (None, "后来 (电视剧《真情》片尾曲)".to_string())
+        );
         assert_eq!(
             parse_file_name("Mr. Brightside"),
             (None, "Mr. Brightside".to_string())
@@ -509,5 +583,16 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(value["title"], "晴天");
         assert_eq!(value["artist"], "周杰伦");
+
+        let raw = get_song_metadata(
+            "Sweety-樱花草-《米可，GO！》电视剧主题曲|《星苹果乐园》电视剧插曲.flac",
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            value["title"],
+            "樱花草-《米可，GO！》电视剧主题曲|《星苹果乐园》电视剧插曲"
+        );
+        assert_eq!(value["artist"], "Sweety");
     }
 }

@@ -1,6 +1,7 @@
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'package:audio_player/src/lee/common/LyricDownloader.dart';
 import 'package:audio_player/src/lee/common/Utils.dart';
 import 'package:audio_player/src/lee/model/Song.dart';
 import 'package:audio_player/src/lee/model/SongList.dart';
@@ -137,25 +138,30 @@ class PlayStatus {
           ? Uri.parse(url).toFilePath()
           : url;
       final dir = Directory(p.dirname(audioPath));
-      if (!await dir.exists()) return;
       final audioBase =
           _normalizeLocalLyricName(p.basenameWithoutExtension(audioPath));
       final title = song.title == null
           ? ''
           : _normalizeLocalLyricName(song.title!);
       String? found;
-      await for (final entity
-          in dir.list(recursive: false, followLinks: false)) {
-        if (entity is! File) continue;
-        if (p.extension(entity.path).toLowerCase() != '.lrc') continue;
-        final lrcBase =
-            _normalizeLocalLyricName(p.basenameWithoutExtension(entity.path));
-        if (lrcBase == audioBase || (title.isNotEmpty && lrcBase == title)) {
-          found = entity.path;
-          break;
+      if (await dir.exists()) {
+        await for (final entity
+            in dir.list(recursive: false, followLinks: false)) {
+          if (entity is! File) continue;
+          if (p.extension(entity.path).toLowerCase() != '.lrc') continue;
+          final lrcBase =
+              _normalizeLocalLyricName(p.basenameWithoutExtension(entity.path));
+          if (lrcBase == audioBase || (title.isNotEmpty && lrcBase == title)) {
+            found = entity.path;
+            break;
+          }
         }
       }
-      if (token != _lyricLoadToken || found == null) return;
+      if (token != _lyricLoadToken) return;
+      if (found == null) {
+        found = await LyricDownloader.instance.downloadLyricsForSong(song);
+        if (token != _lyricLoadToken || found == null) return;
+      }
       this.currentlrcUrl = found;
       await _loadLyrics(found, token);
     } catch (e) {

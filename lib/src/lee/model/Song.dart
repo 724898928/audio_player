@@ -314,6 +314,7 @@ class SearchSong implements BaseSong {
   final String? hash; // 酷狗
   final String? rid; // 酷我
   final String? songId; // 网易云 / 咪咕
+  final int? duration; // 时长（秒）
   // 来源平台：由各平台实现注入
   BasePlatform? platform;
   late ProSong? proSong;
@@ -358,6 +359,7 @@ class SearchSong implements BaseSong {
     this.hash,
     this.rid,
     this.songId,
+    this.duration,
     this.platform,
   }) {
     proSong = ProSong(
@@ -410,7 +412,8 @@ class SearchSong implements BaseSong {
         scopeOfcopyright: json['scopeOfcopyright']?.toString(),
         hash: json['hash']?.toString(),
         rid: json['rid']?.toString(),
-        songId: json['songId']?.toString() ?? json['id']?.toString());
+        songId: json['songId']?.toString() ?? json['id']?.toString(),
+        duration: int.tryParse(json['duration']?.toString() ?? ''));
   }
 
   /// 解析真实播放地址并加入播放列表，返回索引（-1 表示解析失败，不入列表）。

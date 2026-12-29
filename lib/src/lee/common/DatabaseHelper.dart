@@ -23,6 +23,8 @@ class DatabaseHelper {
   final String track = 'track';
   final String genre = 'genre';
   final String isFavorite = 'isFavorite';
+  final String orderIndex = 'orderIndex';
+  static const int _dbVersion = 2;
 
   static final DatabaseHelper instance = DatabaseHelper._internal();
 
@@ -41,13 +43,13 @@ class DatabaseHelper {
     if (Platform.isAndroid) {
       String path = join(await getDatabasesPath(), dbName);
       return await openDatabase(path,
-          version: 1, onCreate: _onCreate, onUpgrade: _onUpgrade);
+          version: _dbVersion, onCreate: _onCreate, onUpgrade: _onUpgrade);
     } else if (Platform.isWindows) {
       final supportDir = await getApplicationSupportDirectory();
       final dbPath = join(supportDir.path, dbName);
       return await databaseFactoryFfi.openDatabase(dbPath,
           options: OpenDatabaseOptions(
-            version: 1,
+            version: _dbVersion,
             onCreate: _onCreate,
             onUpgrade: _onUpgrade,
           ));
@@ -69,15 +71,25 @@ class DatabaseHelper {
         $track TEXT,
         $year CHAR(10),
         $genre INTEGER DEFAULT 0,
-        $isFavorite INTEGER DEFAULT 0
+        $isFavorite INTEGER DEFAULT 0,
+        $orderIndex INTEGER DEFAULT 0
       )
     ''');
   }
 
   FutureOr<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
-    // 示例：删除旧表并重建（生产环境需谨慎处理数据迁移）
-    db.execute('DROP TABLE IF EXISTS $tableName');
-    _onCreate(db, newVersion);
+    if (oldVersion < 2) {
+      await db.execute(
+          'ALTER TABLE $tableName ADD COLUMN $orderIndex INTEGER DEFAULT 0');
+      await db.execute('UPDATE $tableName SET $orderIndex = rowid');
+    }
+  }
+
+  Future<int> _nextOrderIndex(DatabaseExecutor db) async {
+    final rows = await db
+        .rawQuery('SELECT MAX($orderIndex) AS maxOrder FROM $tableName');
+    final max = rows.isEmpty ? null : rows.first['maxOrder'];
+    return (max is int ? max : -1) + 1;
   }
 
   // 查询收藏的歌曲
@@ -87,6 +99,7 @@ class DatabaseHelper {
       tableName,
       where: 'isFavorite = ?',
       whereArgs: [1],
+      orderBy: '$orderIndex ASC, rowid ASC',
     );
     return List.generate(maps.length, (i) => ProSong.fromJson(maps[i]));
   }
@@ -98,6 +111,7 @@ class DatabaseHelper {
       tableName,
       where: 'title LIKE ?',
       whereArgs: ['%$keyword%'],
+      orderBy: '$orderIndex ASC, rowid ASC',
     );
     return List.generate(maps.length, (i) => ProSong.fromJson(maps[i]));
   }
@@ -105,8 +119,10 @@ class DatabaseHelper {
   Future<void> batchInsert(List<ProSong> songs) async {
     final db = await database;
     await db.transaction((txn) async {
+      var nextOrder = await _nextOrderIndex(txn);
       for (var song in songs) {
-        final newId = await txn.insert(tableName, song.toSqlMap());
+        final values = song.toSqlMap()..[orderIndex] = nextOrder++;
+        final newId = await txn.insert(tableName, values);
         if (song.id == null && newId > 0) {
           song.id = newId.toString();
         }
@@ -116,7 +132,9 @@ class DatabaseHelper {
 
   Future<int> addSong(ProSong song) async {
     final db = await database;
-    final newId = await db.insert(tableName, song.toSqlMap());
+    final values = song.toSqlMap()
+      ..[orderIndex] = await _nextOrderIndex(db);
+    final newId = await db.insert(tableName, values);
     if (song.id == null && newId > 0) {
       song.id = newId.toString();
     }
@@ -167,7 +185,9 @@ class DatabaseHelper {
           where: '$url = ?', whereArgs: [song.url]);
     }
     if (updated == 0) {
-      final newId = await db.insert(tableName, song.toSqlMap());
+      final insertValues = song.toSqlMap()
+        ..[orderIndex] = await _nextOrderIndex(db);
+      final newId = await db.insert(tableName, insertValues);
       if (song.id == null && newId > 0) {
         song.id = newId.toString();
       }
@@ -176,14 +196,35 @@ class DatabaseHelper {
     return updated;
   }
 
+  Future<void> updateOrder(List<ProSong> songs) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      for (var i = 0; i < songs.length; i++) {
+        final song = songs[i];
+        final values = {orderIndex: i};
+        var updated = 0;
+        if ((song.url ?? '').isNotEmpty) {
+          updated = await txn.update(tableName, values,
+              where: '$url = ?', whereArgs: [song.url]);
+        }
+        if (updated == 0 && song.id != null) {
+          await txn.update(tableName, values,
+              where: '$id = ?', whereArgs: [song.id]);
+        }
+      }
+    });
+  }
+
   Future<List<ProSong>> getSongs({bool? favorite}) async {
     final db = await database;
     List<Map<String, dynamic>> maps;
     if (favorite != null) {
       maps = await db.query(tableName,
-          where: '$isFavorite = ?', whereArgs: [favorite ? 1 : 0]);
+          where: '$isFavorite = ?',
+          whereArgs: [favorite ? 1 : 0],
+          orderBy: '$orderIndex ASC, rowid ASC');
     } else {
-      maps = await db.query(tableName);
+      maps = await db.query(tableName, orderBy: '$orderIndex ASC, rowid ASC');
     }
     return maps.map((e) => ProSong.fromJson(e)).toList();
   }

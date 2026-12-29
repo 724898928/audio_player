@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:audio_player/src/lee/common/PlayStatus.dart';
 import 'package:audio_player/src/lee/common/PlayUtils.dart';
 import 'package:audio_player/src/lee/model/Song.dart';
 import 'package:flutter/foundation.dart';
@@ -243,4 +244,25 @@ class Songlist extends ChangeNotifier {
     await _dbHelper.delSong(item);
     notifyListeners();
   }
+
+  /// 调整播放顺序：将 from 位置的歌曲移动到 to 位置
+  Future<void> moveSong(int from, int to) async {
+    final length = proPlaySongList.length;
+    if (from < 0 || from >= length) return;
+    if (to < 0) to = 0;
+    if (to >= length) to = length - 1;
+    if (from == to) return;
+
+    final song = proPlaySongList.removeAt(from);
+    proPlaySongList.insert(to, song);
+    PlayStatus.getInstance().handleSongMoved(from, to);
+    notifyListeners();
+
+    await PlayUtils.setList2Player(
+        songs: proPlaySongList.map((e) => e.url ?? "").toList());
+    await _dbHelper.updateOrder(proPlaySongList);
+  }
+
+  /// 置顶：将 index 位置的歌曲移动到列表首位
+  Future<void> pinToTop(int index) => moveSong(index, 0);
 }

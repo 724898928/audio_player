@@ -39,10 +39,14 @@ pub enum PlayerCommand {
     Position,
     Speed(f32),
     Volume(f32), // 音量
-    /// 在线曲目下载完成，等待播放（由后台下载线程回传）
-    TrackLoaded(usize, Vec<u8>),
+    /// 在线曲目下载完成，等待播放（由后台下载线程回传，携带曲目地址用于匹配）
+    TrackLoaded(String, Vec<u8>),
     /// 删除指定索引的曲目，自动修正 current_track
     DelSong(usize),
+    /// 整体替换播放列表，按地址保持当前播放曲目并修正 current_track
+    SetPlaylist(Vec<String>),
+    /// 追加曲目（去重、跳过空地址），与 SetPlaylist 在工作线程内串行执行
+    AddSongs(Vec<String>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -107,7 +111,6 @@ pub struct Player {
     is_playing: bool,
     command_sender: mpsc::Sender<PlayerCommand>,
     play_mode: PlayMode,
-    playlist: Arc<RwLock<Vec<String>>>,
     flutter_sink: Arc<Mutex<Option<StreamSink<String>>>>,
     total_len: Arc<RwLock<TDuration>>,
 }
@@ -115,8 +118,7 @@ pub struct Player {
 impl Player {
     pub fn new() -> Result<Self> {
         let (command_sender, command_receiver) = mpsc::channel();
-        let playlist1: Arc<RwLock<Vec<String>>> = Arc::new(RwLock::new(vec![]));
-        let playlist = playlist1.clone();
+        let playlist: Arc<RwLock<Vec<String>>> = Arc::new(RwLock::new(vec![]));
         let flutter_sink = Arc::new(Mutex::new(None::<StreamSink<String>>));
         let flutter_sink2 = flutter_sink.clone();
         let total_len = Arc::new(RwLock::new(TDuration::ZERO));
@@ -289,9 +291,15 @@ impl Player {
                         );
                     }
 
-                    PlayerCommand::TrackLoaded(idx, bytes) => {
-                        if idx != current_track {
-                            continue; // 过期下载，丢弃
+                    PlayerCommand::TrackLoaded(url, bytes) => {
+                        let is_current = {
+                            let pl = read_playlist(&playlist);
+                            pl.get(current_track)
+                                .map(|item| item == &url)
+                                .unwrap_or(false)
+                        };
+                        if !is_current {
+                            continue; // 过期下载（当前曲目已切换或列表已变更），丢弃
                         }
                         should_check_advance = true;
                         let started = Self::on_track_loaded(
@@ -407,6 +415,77 @@ impl Player {
                         }
                         // i > current_track 的情况无需调整
                     }
+
+                    PlayerCommand::SetPlaylist(new_playlist) => {
+                        let old_url = {
+                            let pl = read_playlist(&playlist);
+                            pl.get(current_track).cloned()
+                        };
+                        let new_len = new_playlist.len();
+                        {
+                            let mut pl = write_playlist(&playlist);
+                            *pl = new_playlist;
+                        }
+                        if new_len == 0 {
+                            current_track = 0;
+                            continue;
+                        }
+                        let has_old_url = old_url.is_some();
+                        let new_index = match &old_url {
+                            Some(url) => read_playlist(&playlist)
+                                .iter()
+                                .position(|item| item == url),
+                            None => None,
+                        };
+                        match new_index {
+                            Some(i) => {
+                                // 当前曲目仍在新列表中：仅修正索引，不打断播放
+                                current_track = i;
+                            }
+                            None => {
+                                if current_track >= new_len {
+                                    current_track = new_len - 1;
+                                }
+                                if has_old_url && (awaiting_data || sink.is_some()) {
+                                    // 当前曲目已被移除，重新开始播放当前索引
+                                    consecutive_failures = 0;
+                                    Self::start_track_with_auto_next(
+                                        &handle,
+                                        &mut sink,
+                                        &mut current_track,
+                                        &playlist,
+                                        &download_tx,
+                                        play_speed,
+                                        &total_duration,
+                                        &flutter_sink2,
+                                        play_mode,
+                                        &mut paused,
+                                        &mut awaiting_data,
+                                        &mut track_started,
+                                        &mut consecutive_failures,
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    PlayerCommand::AddSongs(mut new_songs) => {
+                        let mut wl = write_playlist(&playlist);
+                        for s in new_songs.drain(..) {
+                            if s.is_empty() {
+                                continue; // 无真实地址的占位不进入播放列表
+                            }
+                            if wl.contains(&s) {
+                                continue; // 已存在，去重
+                            }
+                            // 若列表里恰好有空地址占位（旧版本残留），原地替换以保持索引一致
+                            if let Some(slot) = wl.iter_mut().find(|e| e.is_empty()) {
+                                *slot = s;
+                            } else {
+                                wl.push(s);
+                            }
+                        }
+                    }
                 }
 
                 if should_check_advance {
@@ -433,7 +512,6 @@ impl Player {
             is_playing: false,
             command_sender,
             play_mode: PlayMode::Normal,
-            playlist: playlist1,
             flutter_sink,
             total_len,
         })
@@ -482,7 +560,7 @@ impl Player {
             let tx = data_tx.clone();
             thread::spawn(move || {
                 let bytes = Self::download_bytes(&path);
-                let _ = tx.send(PlayerCommand::TrackLoaded(idx, bytes));
+                let _ = tx.send(PlayerCommand::TrackLoaded(path, bytes));
             });
             StartResult::Pending
         } else {
@@ -917,26 +995,14 @@ impl Player {
     }
 
     pub fn set_playlist(&mut self, playlist: Vec<String>) -> Result<()> {
-        *write_playlist(&self.playlist) = playlist;
+        // 交给工作线程处理，以便根据当前曲目地址修正 current_track（支持重排序）
+        self.command_sender.send(PlayerCommand::SetPlaylist(playlist))?;
         Ok(())
     }
 
-    pub fn add_songs(&mut self, mut playlist: Vec<String>) -> Result<()> {
-        let mut wl = write_playlist(&self.playlist);
-        for s in playlist.drain(..) {
-            if s.is_empty() {
-                continue; // 无真实地址的占位不进入播放列表
-            }
-            if wl.contains(&s) {
-                continue; // 已存在，去重
-            }
-            // 若列表里恰好有空地址占位（旧版本残留），原地替换以保持索引一致
-            if let Some(slot) = wl.iter_mut().find(|e| e.is_empty()) {
-                *slot = s;
-            } else {
-                wl.push(s);
-            }
-        }
+    pub fn add_songs(&mut self, playlist: Vec<String>) -> Result<()> {
+        // 交给工作线程处理，保证与 SetPlaylist 的先后顺序
+        self.command_sender.send(PlayerCommand::AddSongs(playlist))?;
         Ok(())
     }
 

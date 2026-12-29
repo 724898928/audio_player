@@ -54,6 +54,24 @@ class _PlayListPageState extends State<PlayListPage> {
     });
   }
 
+  void _onReorderItem(int oldIndex, int newIndex) {
+    if (oldIndex == newIndex) return;
+    songlist.moveSong(oldIndex, newIndex);
+    if (!mounted) return;
+    setState(() {
+      _currentIndex = playStatus.currentIndex;
+    });
+  }
+
+  void _pinToTop(int idx) {
+    if (idx <= 0) return;
+    songlist.pinToTop(idx);
+    if (!mounted) return;
+    setState(() {
+      _currentIndex = playStatus.currentIndex;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final songs = songlist.proPlaySongList;
@@ -72,59 +90,100 @@ class _PlayListPageState extends State<PlayListPage> {
                 style: TextStyle(color: Colors.black54, fontSize: 16),
               ),
             )
-          : ListView.separated(
+          : ReorderableListView.builder(
+              buildDefaultDragHandles: false,
               itemCount: songs.length,
-              separatorBuilder: (ctx, i) => const Divider(height: 1),
+              onReorderItem: _onReorderItem,
               itemBuilder: (ctx, idx) {
                 final song = songs[idx];
                 final isCurrent = idx == _currentIndex;
                 final isFavorite = song.isFavorite == true;
-                return ListTile(
-                  leading: isCurrent
-                      ? const Icon(Icons.volume_up, color: Colors.blueAccent)
-                      : Text(
-                          '${idx + 1}',
-                          style: const TextStyle(color: Colors.grey),
+                return Column(
+                  key: ObjectKey(song),
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ListTile(
+                      leading: isCurrent
+                          ? const Icon(Icons.volume_up,
+                              color: Colors.blueAccent)
+                          : Text(
+                              '${idx + 1}',
+                              style: const TextStyle(color: Colors.grey),
+                            ),
+                      title: Text(
+                        song.title ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: isCurrent ? Colors.blueAccent : Colors.black87,
+                          fontWeight:
+                              isCurrent ? FontWeight.bold : FontWeight.normal,
                         ),
-                  title: Text(
-                    song.title ?? '',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: isCurrent ? Colors.blueAccent : Colors.black87,
-                      fontWeight:
-                          isCurrent ? FontWeight.bold : FontWeight.normal,
+                      ),
+                      subtitle: Text(
+                        song.artist ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: '置顶',
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                                minWidth: 36, minHeight: 36),
+                            onPressed: idx == 0 ? null : () => _pinToTop(idx),
+                            icon: const Icon(Icons.vertical_align_top),
+                          ),
+                          IconButton(
+                            tooltip: isFavorite ? '取消收藏' : '收藏',
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                                minWidth: 36, minHeight: 36),
+                            onPressed: () => _toggleFavorite(idx),
+                            icon: Icon(
+                              isFavorite
+                                  ? Icons.favorite
+                                  : Icons.favorite_border,
+                              color: isFavorite ? Colors.redAccent : null,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: '移除',
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                                minWidth: 36, minHeight: 36),
+                            onPressed: () => _removeSong(idx),
+                            icon: const Icon(Icons.remove_circle_outline),
+                          ),
+                          Tooltip(
+                            message: '拖动调整播放顺序',
+                            child: ReorderableDragStartListener(
+                              index: idx,
+                              child: const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 6),
+                                child: Icon(Icons.drag_handle,
+                                    color: Colors.grey),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      onTap: () async {
+                        await widget.onPlay(idx);
+                        if (mounted) {
+                          setState(() {
+                            _currentIndex = idx;
+                          });
+                        }
+                      },
                     ),
-                  ),
-                  subtitle: Text(
-                    song.artist ?? '',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        onPressed: () => _toggleFavorite(idx),
-                        icon: Icon(
-                          isFavorite ? Icons.favorite : Icons.favorite_border,
-                          color: isFavorite ? Colors.redAccent : null,
-                        ),
-                      ),
-                      IconButton(
-                        onPressed: () => _removeSong(idx),
-                        icon: const Icon(Icons.remove_circle_outline),
-                      ),
-                    ],
-                  ),
-                  onTap: () async {
-                    await widget.onPlay(idx);
-                    if (mounted) {
-                      setState(() {
-                        _currentIndex = idx;
-                      });
-                    }
-                  },
+                    const Divider(height: 1),
+                  ],
                 );
               },
             ),

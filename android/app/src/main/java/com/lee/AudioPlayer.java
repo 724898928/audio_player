@@ -354,10 +354,18 @@ public class AudioPlayer {
                 Log.i(TAG, "setPlaylist: playlist unchanged, keep current state");
                 return;
             }
+            String currentUrl = (currentIndex >= 0 && currentIndex < playlist.size())
+                    ? playlist.get(currentIndex) : null;
             playlist.clear();
             playlist.addAll(list);
             Log.i(TAG, "setPlaylist: playlist => "+ Arrays.toString(playlist.toArray()));
-            currentIndex = 0;
+            // 若当前播放曲目仍在新列表中（如重排序/置顶），保持其索引不打断播放
+            int newIndex = currentUrl == null ? -1 : playlist.indexOf(currentUrl);
+            if (newIndex >= 0) {
+                currentIndex = newIndex;
+            } else {
+                currentIndex = 0;
+            }
             consecutiveFailures = 0;
         }
     }

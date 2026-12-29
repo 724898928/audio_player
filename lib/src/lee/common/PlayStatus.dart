@@ -86,6 +86,20 @@ class PlayStatus {
     this.currentlrcUrl = null;
   }
 
+  /// 播放列表发生重排（from -> to）后同步当前曲目索引，避免切歌/重载歌词
+  void handleSongMoved(int from, int to) {
+    int shift(int idx) {
+      if (idx < 0) return idx;
+      if (idx == from) return to;
+      if (from < idx && idx <= to) return idx - 1;
+      if (to <= idx && idx < from) return idx + 1;
+      return idx;
+    }
+
+    currentIndex = shift(currentIndex);
+    _songInfoIndex = shift(_songInfoIndex);
+  }
+
   Future<dynamic> updateCurrentInfo(int index) async {
     if (index < 0 || index >= songList.proPlaySongList.length) return;
     final song = songList.proPlaySongList[index];

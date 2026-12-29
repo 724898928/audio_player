@@ -32,20 +32,29 @@ class _SearchState extends State<Search> {
     Kugou.getInstance(),
     Netease.getInstance(),
   ];
+  static const int _pageSize = 20;
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
   List<SearchSong> _searchResults = [];
   List<String> _searchHistory = ["流行音乐", "古典钢琴", "周杰伦"];
   List<String> _hotSearches = ["排行榜", "新歌速递", "经典老歌", "电子音乐"];
   bool _isSearching = false;
+  bool _isLoadingMore = false;
+  bool _hasMore = false;
+  int _currentPage = 0;
+  int _searchToken = 0;
   String? _lastQuery;
 
   @override
   void initState() {
     super.initState();
+    _scrollController.addListener(_handleScroll);
   }
 
   @override
   void dispose() {
+    _scrollController.removeListener(_handleScroll);
+    _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -56,15 +65,21 @@ class _SearchState extends State<Search> {
       _showToast("请输入搜索内容");
       return;
     }
+    final token = ++_searchToken;
     setState(() {
       _isSearching = true;
       _searchResults.clear();
+      _isLoadingMore = false;
+      _hasMore = false;
+      _currentPage = 0;
     });
-    final results = await platformTools.doGetSongs(words, 1, 10);
-    if (!mounted) return;
+    final results = await platformTools.doGetSongs(words, 1, _pageSize);
+    if (!mounted || token != _searchToken) return;
     setState(() {
       _isSearching = false;
       _searchResults = results;
+      _currentPage = 1;
+      _hasMore = results.length >= _pageSize;
       _lastQuery = words;
       if (!_searchHistory.contains(words)) {
         _searchHistory.insert(0, words);
@@ -72,10 +87,56 @@ class _SearchState extends State<Search> {
     });
   }
 
+  void _handleScroll() {
+    if (!_scrollController.hasClients) return;
+    final position = _scrollController.position;
+    if (position.pixels >= position.maxScrollExtent - 200) {
+      _loadMore();
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_isSearching || _isLoadingMore || !_hasMore) return;
+    final words = _lastQuery;
+    if (words == null || words.isEmpty) return;
+    final platform = platformTools;
+    final token = _searchToken;
+    final nextPage = _currentPage + 1;
+    setState(() => _isLoadingMore = true);
+    final results = await platform.doGetSongs(words, nextPage, _pageSize);
+    if (!mounted || token != _searchToken) return;
+    setState(() {
+      _isLoadingMore = false;
+      _currentPage = nextPage;
+      final known = _searchResults.map(_resultKey).toSet();
+      for (final item in results) {
+        if (known.add(_resultKey(item))) {
+          _searchResults.add(item);
+        }
+      }
+      _hasMore = results.length >= _pageSize;
+    });
+  }
+
+  String _resultKey(SearchSong song) {
+    final platformTag = song.platform?.platformTag ?? '';
+    final id = song.id ?? song.hash ?? song.rid ?? song.songId;
+    if (id != null && id.isNotEmpty) return '$platformTag:$id';
+    final singers = (song.singers ?? [])
+        .map((e) =>
+            e is Map ? (e['name']?.toString() ?? '') : (e?.toString() ?? ''))
+        .join(',');
+    return '$platformTag:${song.name ?? ''}:$singers';
+  }
+
   void _handleSearchInput(String value) {
+    _searchToken++;
     setState(() {
       _isSearching = value.isNotEmpty;
       _lastQuery = null;
+      _isLoadingMore = false;
+      _hasMore = false;
+      _currentPage = 0;
       if (value.isEmpty) {
         _searchResults.clear();
       }
@@ -84,10 +145,14 @@ class _SearchState extends State<Search> {
 
   void _onPlatformSelected(BasePlatform platform) {
     if (platform == platformTools) return;
+    _searchToken++;
     setState(() {
       platformTools = platform;
       _searchResults.clear();
       _lastQuery = null;
+      _isLoadingMore = false;
+      _hasMore = false;
+      _currentPage = 0;
     });
   }
 
@@ -149,9 +214,13 @@ class _SearchState extends State<Search> {
 
   void _clearSearch() {
     _searchController.clear();
+    _searchToken++;
     setState(() {
       _searchResults.clear();
       _isSearching = false;
+      _isLoadingMore = false;
+      _hasMore = false;
+      _currentPage = 0;
       _lastQuery = null;
     });
   }
@@ -357,17 +426,36 @@ class _SearchState extends State<Search> {
   }
 
   Widget _buildSearchResults() {
+    final showFooter = _hasMore || _isLoadingMore;
     return ListView.separated(
+      key: ValueKey(_searchToken),
+      controller: _scrollController,
       padding: const EdgeInsets.all(16),
-      itemCount: _searchResults.length,
+      itemCount: _searchResults.length + (showFooter ? 1 : 0),
       separatorBuilder: (context, index) => const Divider(height: 24),
       itemBuilder: (context, index) {
         if (index < _searchResults.length) {
           final item = _searchResults[index];
           return _buildResultItem(item);
-        } else {
-          return Container();
         }
+        if (_isLoadingMore) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Center(
+              child: SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          );
+        }
+        return Center(
+          child: TextButton(
+            onPressed: _loadMore,
+            child: const Text("加载更多"),
+          ),
+        );
       },
     );
   }

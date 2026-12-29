@@ -177,17 +177,35 @@ class ProSong implements BaseSong {
     return text;
   }
 
+  static String? _cleanMetaText(dynamic value) {
+    final text = _cleanText(value);
+    if (text == null) return null;
+    final lower = text.toLowerCase();
+    if (lower == 'unknown' ||
+        lower == 'unknown year' ||
+        lower == 'unknown track' ||
+        lower == 'unknown genre' ||
+        lower == '未知' ||
+        lower == '未知歌手' ||
+        lower == '未知专辑' ||
+        lower == '未知年份' ||
+        lower == '未知曲目' ||
+        lower == '未知流派') {
+      return null;
+    }
+    return text;
+  }
+
   factory ProSong.fromJson(Map<String, dynamic> json, {String? path}) {
-    print("ProSong.fromJson json: ${json.toString()}");
     return ProSong(
       id: _cleanText(json['id']),
       title: _cleanText(json['title']),
-      artist: _cleanText(json['artist']) ?? 'Unknown',
-      album: _cleanText(json['album']) ?? 'Unknown',
+      artist: _cleanMetaText(json['artist']) ?? '未知歌手',
+      album: _cleanMetaText(json['album']) ?? '未知专辑',
       imgItems: _parseList(json['imgItems']),
-      year: _cleanText(json['year']),
-      track: _cleanText(json['track']),
-      genre: _cleanText(json['genre']),
+      year: _cleanMetaText(json['year']),
+      track: _cleanMetaText(json['track']),
+      genre: _cleanMetaText(json['genre']),
       lyrics: _parseList(json['lyrics']),
       url: _cleanText(json['url']) ?? path,
       isFavorite: _parseFavorite(json['isFavorite']),
@@ -373,9 +391,9 @@ class SearchSong implements BaseSong {
       lyrics: [lyricUrl],
       url: null,
       imgItems: imgItems,
-      year: 'Unknown Year',
-      track: 'Unknown Track',
-      genre: 'Unknown Genre',
+      year: '未知年份',
+      track: '未知曲目',
+      genre: '未知流派',
     );
   }
 

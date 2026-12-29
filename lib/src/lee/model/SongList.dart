@@ -1,15 +1,20 @@
+import 'dart:async';
+
 import 'package:audio_player/src/lee/common/PlayUtils.dart';
 import 'package:audio_player/src/lee/model/Song.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../common/DatabaseHelper.dart';
+import '../common/SongMetadataService.dart';
 
 // the list to play
 class Songlist extends ChangeNotifier {
   final DatabaseHelper _dbHelper = DatabaseHelper.instance;
   // 私有构造函数
   List<ProSong> proPlaySongList = [];
+  bool _metadataRefreshStarted = false;
+  final Set<String> _enrichingUrls = {};
 
   Songlist._iniernal() {
     Future.delayed(Duration.zero, () async {
@@ -19,6 +24,7 @@ class Songlist extends ChangeNotifier {
         PlayUtils.setList2Player(
             songs: proPlaySongList.map((e) => e.url ?? "").toList());
         notifyListeners();
+        unawaited(_refreshLocalMetadata());
       }
     });
   }
@@ -116,24 +122,26 @@ class Songlist extends ChangeNotifier {
 
     final title = item.title?.trim();
     final existingTitle = existing.title?.trim();
+    final titleMissing = SongMetadataService.isMissingTitle(title);
+    final existingTitleMissing =
+        SongMetadataService.isMissingTitle(existingTitle);
     if (title != null &&
         title.isNotEmpty &&
         title != existingTitle &&
-        (title.toLowerCase() != 'unknown' ||
-            existingTitle == null ||
-            existingTitle.isEmpty)) {
+        (!titleMissing || existingTitleMissing)) {
       existing.title = title;
       changed = true;
     }
 
     final artist = item.artist?.trim();
     final existingArtist = existing.artist?.trim();
+    final artistMissing = SongMetadataService.isMissingArtist(artist);
+    final existingArtistMissing =
+        SongMetadataService.isMissingArtist(existingArtist);
     if (artist != null &&
         artist.isNotEmpty &&
         artist != existingArtist &&
-        (artist.toLowerCase() != 'unknown' ||
-            existingArtist == null ||
-            existingArtist.isEmpty)) {
+        (!artistMissing || existingArtistMissing)) {
       existing.artist = artist;
       changed = true;
     }
@@ -141,6 +149,90 @@ class Songlist extends ChangeNotifier {
     if (!changed) return;
     await _dbHelper.updateSongByUrl(existing);
     notifyListeners();
+  }
+
+  bool _isLocalFileUrl(String? url) {
+    final value = (url ?? '').trim();
+    if (value.isEmpty) return false;
+    final lower = value.toLowerCase();
+    return !lower.startsWith('http://') && !lower.startsWith('https://');
+  }
+
+  Future<void> _refreshLocalMetadata() async {
+    if (_metadataRefreshStarted) return;
+    _metadataRefreshStarted = true;
+    final localSongs = proPlaySongList
+        .where((song) => _isLocalFileUrl(song.url))
+        .toList();
+    for (final song in localSongs) {
+      await _refreshLocalSongMetadata(song);
+      await Future<void>.delayed(Duration.zero);
+    }
+    for (final song in localSongs) {
+      if (!proPlaySongList.contains(song)) continue;
+      if (SongMetadataService.isMissingArtist(song.artist)) {
+        await enrichMissingArtist(song);
+      }
+    }
+  }
+
+  Future<void> _refreshLocalSongMetadata(ProSong song) async {
+    if (!SongMetadataService.isMissingArtist(song.artist) &&
+        !SongMetadataService.isMissingTitle(song.title)) {
+      return;
+    }
+    final url = (song.url ?? '').trim();
+    if (url.isEmpty) return;
+    final refreshed = await SongMetadataService.loadLocalSong(url);
+    final idx = proPlaySongList.indexOf(song);
+    if (idx < 0) return;
+    final target = proPlaySongList[idx];
+    var changed = false;
+
+    if (!SongMetadataService.isMissingTitle(refreshed.title) &&
+        refreshed.title != target.title) {
+      target.title = refreshed.title;
+      changed = true;
+    } else if (SongMetadataService.isMissingTitle(target.title) &&
+        target.title != SongMetadataService.unknownTitleLabel) {
+      target.title = SongMetadataService.unknownTitleLabel;
+      changed = true;
+    }
+
+    if (!SongMetadataService.isMissingArtist(refreshed.artist) &&
+        refreshed.artist != target.artist) {
+      target.artist = refreshed.artist;
+      changed = true;
+    } else if (SongMetadataService.isMissingArtist(target.artist) &&
+        target.artist != SongMetadataService.unknownArtistLabel) {
+      target.artist = SongMetadataService.unknownArtistLabel;
+      changed = true;
+    }
+
+    if (!changed) return;
+    await _dbHelper.updateSongByUrl(target);
+    notifyListeners();
+  }
+
+  Future<void> enrichMissingArtist(ProSong song) async {
+    final url = (song.url ?? '').trim();
+    if (url.isEmpty || !_isLocalFileUrl(url)) return;
+    if (!SongMetadataService.isMissingArtist(song.artist)) return;
+    if (!_enrichingUrls.add(url)) return;
+    try {
+      final artist = SongMetadataService.cleanMetaText(
+          await SongMetadataService.instance.lookupArtist(song));
+      if (artist == null) return;
+      final idx = proPlaySongList.indexWhere((e) => e.url == url);
+      if (idx < 0) return;
+      final target = proPlaySongList[idx];
+      if (!SongMetadataService.isMissingArtist(target.artist)) return;
+      target.artist = artist;
+      await _dbHelper.updateSongByUrl(target);
+      notifyListeners();
+    } finally {
+      _enrichingUrls.remove(url);
+    }
   }
 
   Future<void> remove(ProSong item) async {

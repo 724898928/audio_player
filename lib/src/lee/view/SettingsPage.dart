@@ -1,9 +1,9 @@
-import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
 import 'package:audio_player/src/lee/common/LyricDownloader.dart';
-import 'package:audio_player/src/lee/common/MusicFileName.dart';
 import 'package:audio_player/src/lee/common/PlayStatus.dart';
 import 'package:audio_player/src/lee/common/PlayUtils.dart';
+import 'package:audio_player/src/lee/common/SongMetadataService.dart';
 import 'package:audio_player/src/lee/view/SongsListView.dart';
 import 'package:audio_player/src/lee/view/WarnInfo.dart';
 import 'package:file_picker/file_picker.dart';
@@ -210,46 +210,6 @@ class _SettingsWidgetState extends State<SettingsWidget> {
     ));
   }
 
-  static String? _cleanMetaText(dynamic value) {
-    if (value == null) return null;
-    final text = value.toString().replaceAll('\u0000', '').trim();
-    if (text.isEmpty) return null;
-    final lower = text.toLowerCase();
-    if (lower == 'null' || lower == 'unknown') return null;
-    return text;
-  }
-
-  ({String title, String artist}) _parseFileNameInfo(String filePath) {
-    return parseMusicFileNameInfo(filePath);
-  }
-
-  ProSong _buildSongFromMetadata(
-      Map<String, dynamic> metaJson, String filePath) {
-    final fromFile = _parseFileNameInfo(filePath);
-    final title = _cleanMetaText(metaJson['title']) ?? fromFile.title;
-    final artist = _cleanMetaText(metaJson['artist']) ?? fromFile.artist;
-    final song = ProSong.fromJson(metaJson, path: filePath);
-    song.title = title;
-    song.artist = artist;
-    return song;
-  }
-
-  ProSong _buildLocalSong(String filePath, {String? title}) {
-    final fromFile = _parseFileNameInfo(filePath);
-    return ProSong(
-      id: null,
-      title: _cleanMetaText(title) ?? fromFile.title,
-      artist: fromFile.artist,
-      album: 'Unknown',
-      imgItems: null,
-      year: 'Unknown Year',
-      track: 'Unknown Track',
-      genre: 'Unknown Genre',
-      lyrics: null,
-      url: filePath,
-    );
-  }
-
   static const Set<String> _lyricExtensions = {'lrc'};
 
   String _normalizeLyricName(String name) {
@@ -373,19 +333,7 @@ class _SettingsWidgetState extends State<SettingsWidget> {
     var matchedLyrics = 0;
     var autoLyrics = 0;
     for (final file in files) {
-      ProSong song = _buildLocalSong(file.path);
-      try {
-        final fileMetadataRaw =
-            await PlayUtils.songMetadata(filePath: file.path);
-        if (fileMetadataRaw.isNotEmpty) {
-          final metaJson = jsonDecode(fileMetadataRaw.trim());
-          if (metaJson is Map<String, dynamic>) {
-            song = _buildSongFromMetadata(metaJson, file.path);
-          }
-        }
-      } catch (e) {
-        print("parse metadata failed: ${file.path} -> $e");
-      }
+      final song = await SongMetadataService.loadLocalSong(file.path);
       final lyric = _findLyricFile(file, lyricIndex, title: song.title);
       if (lyric != null) {
         song.setLyrics([lyric.path]);
@@ -402,6 +350,9 @@ class _SettingsWidgetState extends State<SettingsWidget> {
         target = songs.proPlaySongList[existingIdx];
       } else {
         songs.add(song);
+      }
+      if (SongMetadataService.isMissingArtist(target.artist)) {
+        unawaited(songs.enrichMissingArtist(target));
       }
       if (lyric == null) {
         autoLyrics++;
@@ -442,22 +393,7 @@ class _SettingsWidgetState extends State<SettingsWidget> {
       for (var file in result.files) {
         final filePath = file.path;
         if (filePath == null || filePath.isEmpty) continue;
-        ProSong song = _buildLocalSong(filePath);
-        try {
-          var fileMetadataRaw =
-              await PlayUtils.songMetadata(filePath: filePath);
-          if (fileMetadataRaw.isNotEmpty) {
-            var fileMetadata = fileMetadataRaw.trim();
-            print("fileMetadata :$fileMetadata");
-            var metaJson = jsonDecode(fileMetadata);
-            if (metaJson is Map<String, dynamic>) {
-              song = _buildSongFromMetadata(metaJson, filePath);
-              print("metaJson :$metaJson");
-            }
-          }
-        } catch (e) {
-          print("parse metadata failed: $filePath -> $e");
-        }
+        final song = await SongMetadataService.loadLocalSong(filePath);
         final lyric =
             await _findLyricNearAudio(File(filePath), title: song.title);
         if (lyric != null) {
@@ -474,6 +410,9 @@ class _SettingsWidgetState extends State<SettingsWidget> {
           target = songs.proPlaySongList[existingIdx];
         } else {
           songs.add(song);
+        }
+        if (SongMetadataService.isMissingArtist(target.artist)) {
+          unawaited(songs.enrichMissingArtist(target));
         }
         if (lyric == null) {
           LyricDownloader.instance.enqueue(target);
@@ -493,40 +432,46 @@ class _SettingsWidgetState extends State<SettingsWidget> {
   }
 
   Future<Widget> getlocalSongs(List<ProSong> pSongs) async {
-    return ListView.separated(
-      itemCount: pSongs.length,
-      separatorBuilder: (ctx, idx) => const Divider(height: 1),
-      itemBuilder: (ctx, idx) {
-        final song = pSongs[idx];
-        return InkWell(
-          onTap: () async {
-            await PlayUtils.toPlay(idx: idx);
+    return AnimatedBuilder(
+      animation: songs,
+      builder: (context, _) {
+        return ListView.separated(
+          itemCount: pSongs.length,
+          separatorBuilder: (ctx, idx) => const Divider(height: 1),
+          itemBuilder: (ctx, idx) {
+            final song = pSongs[idx];
+            return InkWell(
+              onTap: () async {
+                await PlayUtils.toPlay(idx: idx);
+              },
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        song.title ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 150),
+                      child: Text(
+                        song.artist ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: const TextStyle(color: Colors.black54),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
           },
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    song.title ?? '',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 150),
-                  child: Text(
-                    song.artist ?? '',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.right,
-                    style: const TextStyle(color: Colors.black54),
-                  ),
-                ),
-              ],
-            ),
-          ),
         );
       },
     );

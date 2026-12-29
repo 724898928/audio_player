@@ -221,7 +221,6 @@ class LyricDownloader {
     return best;
   }
 
-  @visibleForTesting
   static int scoreCandidate(ProSong song, SearchSong candidate) {
     final title = _cleanText(song.title);
     if (title == null) return -1;
